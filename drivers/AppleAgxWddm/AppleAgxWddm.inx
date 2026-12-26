@@ -3480,7 +3480,9 @@ Provider    = %ProviderString%
 ; 0.1.987.0: clean and invalidate MmCached shadow slabs to PoC via explicit
 ; dc civac on zero, lease, commit, readback, and MemoryCdd paths while keeping
 ; clean-only dc cvac on the hot CPU->GPU shadow copy-in path.
-DriverVer   = 12/26/2026,0.1.987.0
+; 0.1.988.0: Modern Standby SoC sleep gate participation (GpuSocSleep) and
+; in-place T8142 GPU reset/render recovery across S2R.
+DriverVer   = 12/26/2026,0.1.988.0
 CatalogFile = AppleAgxWddm.cat
 PnpLockdown = 1
 
