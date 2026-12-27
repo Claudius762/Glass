@@ -441,10 +441,82 @@ class AppleNvmeBootContractTests(unittest.TestCase):
         self.assertIsNotNone(ver_match)
         self.assertGreaterEqual(
             tuple(int(part) for part in ver_match.group(1).split(".")),
-            (0, 27, 12, 0),
+            (0, 27, 13, 0),
         )
+        self.assertIn(f"DriverVer={ver_match.group(1)}", self.source)
         self.assertIn("$build_mode == internal-boot", self.stage_script)
         self.assertIn("$build_mode == internal-boot", self.verify_script)
+
+    def test_driver_parameter_uses_noclobber_outside_readonly_validation(self):
+        # Standard and internal-boot packages must use FLG_ADDREG_NOCLOBBER
+        # (0x00000002) on DriverParameter so driver upgrades preserve
+        # operator-configured tokens (hiber=1, write_ranges=..., qd=N).
+        # Read-only validation packages must continue using 0x00000000
+        # (overwrite) so installing a read-only package always enforces
+        # readonly=1.
+        param_sections = dict(
+            re.findall(
+                r"\[(AppleNvme_(?:T8015|Sart2|Sart3|Sart4)_Parameters)\]\n"
+                r"(.*?)(?=\n\[|\Z)",
+                self.inf,
+                re.DOTALL,
+            )
+        )
+        self.assertEqual(len(param_sections), 4)
+        for name, body in param_sections.items():
+            with self.subTest(section=name):
+                self.assertRegex(
+                    body,
+                    r'HKR,"Parameters\\Device","DriverParameter",'
+                    r'\$DRIVER_PARAMETER_FLAGS\$,"profile=[^"]+\$READONLY_PARAMETER\$"',
+                )
+
+        driver_build = (REPO / "drivers" / "AppleNvme" / "build-macos.sh").read_text(
+            encoding="utf-8"
+        )
+        for label, script in (
+            ("drivers/AppleNvme/build-macos.sh", driver_build),
+            ("tools/internal/driver/build-apple-nvme-macos.sh", self.build_script),
+        ):
+            with self.subTest(script=label):
+                self.assertIn("driver_parameter_flags=0x00000002", script)
+                self.assertIn("driver_parameter_flags=0x00000000", script)
+                self.assertIn("$DRIVER_PARAMETER_FLAGS", script)
+
+        readonly_verify = (
+            REPO / "tools" / "internal" / "driver" / "verify-apple-nvme-readonly-build.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn("$DRIVER_PARAMETER_FLAGS$", readonly_verify)
+        self.assertIn("0x00000000", readonly_verify)
+
+        for mode, flags, ro_param in (
+            ("standard-or-internal-boot", "0x00000002", ""),
+            ("readonly-validation", "0x00000000", ";readonly=1"),
+        ):
+            rendered = (
+                self.inf.replace("$ARCH$", "arm64")
+                .replace("$READONLY_PARAMETER$", ro_param)
+                .replace("$DRIVER_PARAMETER_FLAGS$", flags)
+                .replace("$SART2_START_TYPE$", "3")
+                .replace("$SART3_START_TYPE$", "0" if not ro_param else "3")
+                .replace("$SART4_START_TYPE$", "3")
+            )
+            with self.subTest(mode=mode):
+                self.assertIsNone(
+                    re.search(r"\$[A-Za-z][A-Za-z0-9_]*\$", rendered),
+                    "rendered INF contains unresolved stamp tokens",
+                )
+                matches = re.findall(
+                    r'HKR,"Parameters\\Device","DriverParameter",(0x[0-9a-fA-F]+),"([^"]+)"',
+                    rendered,
+                )
+                self.assertEqual(len(matches), 4)
+                for got_flags, got_value in matches:
+                    self.assertEqual(got_flags, flags)
+                    if ro_param:
+                        self.assertTrue(got_value.endswith(";readonly=1"))
+                    else:
+                        self.assertNotIn("readonly=1", got_value)
 
     def test_internal_boot_catalog_is_host_only_and_mode_locked(self):
         self.assertIn(

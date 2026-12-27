@@ -48,12 +48,14 @@ if (( ! internal_boot )) && [[ -n $boot_sart && $boot_sart != none ]]; then
 fi
 # The same modes tools/internal/driver/build-apple-nvme-macos.sh stamps.
 readonly_parameter=''
+driver_parameter_flags=0x00000002
 sart2_start_type=3
 sart3_start_type=3
 sart4_start_type=3
 build_mode=standard
 if (( readonly_validation )); then
     readonly_parameter=';readonly=1'
+    driver_parameter_flags=0x00000000
     build_mode=readonly-validation
 elif (( internal_boot )); then
     build_mode=internal-boot
@@ -141,6 +143,7 @@ done
 
 sed -e 's/\$ARCH\$/arm64/g' \
     -e "s/\\\$READONLY_PARAMETER\\\$/$readonly_parameter/g" \
+    -e "s/\\\$DRIVER_PARAMETER_FLAGS\\\$/$driver_parameter_flags/g" \
     -e "s/\\\$SART2_START_TYPE\\\$/$sart2_start_type/g" \
     -e "s/\\\$SART3_START_TYPE\\\$/$sart3_start_type/g" \
     -e "s/\\\$SART4_START_TYPE\\\$/$sart4_start_type/g" \
