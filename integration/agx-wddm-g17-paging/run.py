@@ -262,8 +262,8 @@ def main():
                                                                          "&_variable"))
     inc = [shim, wdk / "km/crt", wdk / "km", wdk / "shared", sdk / "shared", sdk / "ucrt",
            tree / "drivers/AppleAgxWddm/core"]
-    inc += sorted(p for p in (tree / "drivers/AppleAgxGpu/cores").iterdir() if p.is_dir())
-    inc += [tree / "drivers/AppleAgxGpu/src/portable", tree / "drivers/AppleRtkit",
+    inc += sorted(p for p in (tree / "drivers/AppleAgxWddm/legacy-cores").iterdir() if p.is_dir())
+    inc += [tree / "common/acpi", tree / "drivers/AppleRtkit",
             tree / "drivers/AppleDart", tree / "drivers/AppleDcp", tree / "drivers/AppleDisplay",
             tree / "drivers/AppleAgxWddm/km", HERE]
     # Production build-macos.sh flags, minus /GS and /guard:cf (no security

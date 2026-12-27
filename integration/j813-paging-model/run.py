@@ -286,7 +286,7 @@ def fence(tree, d, out, header):
     gen += [typedef(texts[f], n) for f, n in FENCE_TYPES if 'typedef struct _' + n + ' {' in texts[f]]
     gen += [prototype(f) for f in fns] + stubs + ['#include "fence-model.c"'] + fns + ['#include "fence-cases.c"']
     (out / 'gen-fence.c').write_text('\n'.join(gen) + '\n')
-    cores = tree / 'drivers/AppleAgxGpu/cores'
+    cores = tree / 'drivers/AppleAgxWddm/legacy-cores'
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
            '-Wno-unused-parameter', '-Wno-missing-braces', '-fsanitize=address,undefined',
            '-fno-sanitize-recover=undefined', '-I', str(HERE), '-I', str(out), '-I', str(d / 'core'),
@@ -360,7 +360,7 @@ def lost(tree, d, out):
                                           '#undef BOOT2_LOST_STUBS'] + fns
     gen += ['#define BOOT2_LOST_CASES', '#include "fence-cases-boot2.c"']
     (out / 'gen-lost.c').write_text('\n'.join(gen) + '\n')
-    core, cores = d / 'core', tree / 'drivers/AppleAgxGpu/cores'
+    core, cores = d / 'core', tree / 'drivers/AppleAgxWddm/legacy-cores'
     srcs = [out / 'gen-lost.c', core / 'agxw_agx3_boot.c', core / 'agxw_agx3_graph.c', core / 'agxw_kernel_uat.c',
             core / 'agxw_vm.c', core / 'agxw_profile.c', core / 'agxw_contract.c',
             cores / 'agx-uat-core/agx_uat.c']
@@ -416,8 +416,8 @@ def option_a(tree, d, out):
            '#include "option-a-shim.h"', '#include "option-a-model.c"']
     gen += [prototype(f) for f in fns] + stubs + fns + ['#include "option-a-cases.c"']
     (out / 'gen-option-a.c').write_text('\n'.join(gen) + '\n')
-    uat = tree / 'drivers/AppleAgxGpu/cores/agx-uat-core'
-    bo = tree / 'drivers/AppleAgxGpu/cores/agx-bo-backing-core'
+    uat = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'
+    bo = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-bo-backing-core'
     disp = tree / 'drivers/AppleDisplay'
     srcs = [out / 'gen-option-a.c', d / 'core/agxw_backing_pool.c', d / 'core/agxw_profile.c',
             d / 'core/agxw_contract.c', d / 'core/agxw_vm.c', bo / 'agx_bo_backing.c', uat / 'agx_uat.c']
@@ -501,8 +501,8 @@ def main():
         gen += ['#include "cases.c"']
     (out / 'gen-paging.c').write_text('\n'.join(gen) + '\n')
 
-    uat = tree / 'drivers/AppleAgxGpu/cores/agx-uat-core'
-    bo = tree / 'drivers/AppleAgxGpu/cores/agx-bo-backing-core'
+    uat = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'
+    bo = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-bo-backing-core'
     srcs = [out / 'gen-paging.c', d / 'core/agxw_paging.c', d / 'core/agxw_contract.c', d / 'core/agxw_backing_pool.c',
             d / 'core/agxw_vm.c', d / 'core/agxw_profile.c', d / 'core/agxw_uat_backend.c', uat / 'agx_uat.c']
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',

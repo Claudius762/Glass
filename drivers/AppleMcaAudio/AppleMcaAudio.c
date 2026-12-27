@@ -18,7 +18,7 @@
  * does not include it itself. */
 #include <acpiioct.h>
 
-#include "../AppleAgxGpu/cores/agx-dsd-core/agx_dsd.h"
+#include "../../common/acpi/agx_dsd.h"
 #include "../../common/adt/AppleAdtCore.h"
 
 /* {6c1f37e0-2c9a-4b3e-9d1a-51a4e0c6a501} -- AppleMcaAudio telemetry interface */

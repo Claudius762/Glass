@@ -191,8 +191,8 @@ def build(out, rev=None, extra_kmd_flags=(), mutate=()):
            '-I', str(H)]
     jobs = [(kmd, out / 'kmd-tu.c', 'kmd-tu.o'), (dcp, H / 'dcp-model.c', 'dcp-model.o')]
     jobs += [(dcp, s, s.stem + '.o') for s in display_cores()]
-    jobs += [(dcp + ['-I', str(R / 'drivers/AppleAgxGpu/cores/agx-time-core')],
-              R / 'drivers/AppleAgxGpu/cores/agx-time-core/agx_time.c', 'agx_time.o')]
+    jobs += [(dcp + ['-I', str(R / 'drivers/AppleAgxWddm/legacy-cores/agx-time-core')],
+              R / 'drivers/AppleAgxWddm/legacy-cores/agx-time-core/agx_time.c', 'agx_time.o')]
     jobs += [(kmd, D / 'core' / 'agxw_unified_cadence.c', 'agxw_j813_cadence.o')] if \
         (D / 'core' / 'agxw_unified_cadence.c').exists() else []
     objs, cmds = [], []

@@ -120,7 +120,7 @@ def build(o, out_name, cc, inc_dir, sources, defines=()):
     cmd = [str(cc), '-std=c17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unused-parameter',
            '-fsanitize=address,undefined', '-g', *defines, '-I' + str(inc_dir),
            '-I' + str(R / 'drivers/AppleAgxWddm/core'), '-I' + str(R / 'drivers/AppleDisplay'),
-           '-I' + str(R / 'drivers/AppleAgxGpu/cores/agx-uat-core'),
+           '-I' + str(R / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'),
            '-o', str(o / out_name), *map(str, sources)]
     p = subprocess.run(cmd, capture_output=True, text=True)
     (o / (out_name + '.build.log')).write_text(p.stdout + p.stderr)

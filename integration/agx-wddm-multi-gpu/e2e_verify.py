@@ -49,7 +49,7 @@ C_SOURCES = [
     ROOT / "drivers/AppleAgxWddm/core/agxw_agx3_refusal.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_agx3_params.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_unified_resources.c",
-    ROOT / "drivers/AppleAgxGpu/cores/agx-uat-core/agx_uat.c",
+    ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core/agx_uat.c",
     ROOT / "drivers/AppleDart/AppleDartCore.c",
     ROOT / "drivers/AppleDart/AppleDartHandoffCore.c",
     ROOT / "drivers/AppleDart/AppleDartT8110HandoffMmioCore.c",
@@ -67,8 +67,8 @@ C_SOURCES = [
 
 INCLUDES = [
     ROOT / "drivers/AppleAgxWddm/core",
-    ROOT / "drivers/AppleAgxGpu/cores/agx-uat-core",
-    ROOT / "drivers/AppleAgxGpu/cores/kmd-uapi-core",
+    ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core",
+    ROOT / "drivers/AppleAgxWddm/legacy-cores/kmd-uapi-core",
     ROOT / "drivers/AppleDart",
     ROOT / "drivers/AppleDisplay",
     MESA_LIB,

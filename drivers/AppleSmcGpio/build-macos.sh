@@ -55,8 +55,8 @@ sources=(
     "$driver/AppleSmcGpioHw.c"
     "$driver/../AppleRtkit/AppleAscCore.c"
     "$driver/../AppleRtkit/AppleRtkitCore.c"
-    # The tree's one ACPI _DSD package walker (as AppleMcaAudio links it).
-    "$driver/../AppleAgxGpu/cores/agx-dsd-core/agx_dsd.c"
+    # The tree's one ACPI _DSD package walker (shared in common/acpi).
+    "$driver/../../common/acpi/agx_dsd.c"
 )
 objects=()
 for source in $sources; do

@@ -63,7 +63,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     core = ROOT / "drivers/AppleAgxWddm/core"
-    uat = ROOT / "drivers/AppleAgxGpu/cores/agx-uat-core"
+    uat = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
     inputs = list(HERE.glob("*")) + list(core.glob("agxw_g17*"))
     inputs += [core / "agxw_kernel_uat.c", core / "agxw_kernel_uat.h", uat / "agx_uat.c", uat / "agx_uat.h"]
     report = {"result": "incomplete", "scope": "offline production C graph/UAT; not hardware qualification",

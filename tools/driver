@@ -14,7 +14,6 @@ REPO = Path(__file__).resolve().parents[1]
 INTERNAL = REPO / "tools" / "internal" / "driver"
 
 DRIVERS = {
-    "agx-gpu": "AppleAgxGpu",
     "agx-wddm": "AppleAgxWddm",
     "ane": "AppleAne",
     "aop-audio": "AppleAopAudio",
