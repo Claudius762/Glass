@@ -51,6 +51,7 @@ sources=(
     "$driver/ApplePmpDart.c"
     "$driver/ApplePmpProtocol.c"
     "$driver/ApplePmpReport.c"
+    "$driver/ApplePmpTemps.c"
     "$driver/ApplePmp.c"
     "$driver/../AppleRtkit/AppleAscCore.c"
     "$driver/../AppleRtkit/AppleRtkitCore.c"
