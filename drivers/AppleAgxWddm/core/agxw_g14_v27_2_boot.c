@@ -104,7 +104,10 @@ static const struct agxw_rtkit_policy g14_rtkit_policy = {
     .tx_run_us = WAIT_TX_RUN_US,
     .epmap_autostart_mask = 0u,
     .num_roles = 1u,
-    .coproc_places_buffers = 1u,
+    .buffers = AGXW_RTKIT_COPROC_ALLOC,
+    .last_app_ep = AGXW_RTKIT_EP_CONTROL,
+    .accept_coreanalytics = 0u,
+    .accept_tracekit = 1u,
     .allow_warm_epmap = 0u,
     .epmap_cont_bit0 = 1u,
     .send_pwr_on_epmap = 0u,
@@ -115,7 +118,6 @@ static const struct agxw_rtkit_policy g14_rtkit_policy = {
     .echo_syslog_init = 1u,
     .echo_debug_nonbuf = 1u,
     .crashlog_once = 0u,
-    .crashlog_echo_simple = 0u,
     .crashlog_check_view = 0u,
     .crashlog_mark_match = 1u,
     .handle_initdata_ack = 0u,
@@ -287,7 +289,7 @@ static int map_fw_range(struct agxw_g17_boot *b, uint64_t va, uint64_t pa, uint3
     if (prot_class >= 7u)
         return AGXW_G17_BOOT_ERR_ARGUMENT;
     st = agxw_boot_map_contiguous_pages(b, va, pa, pages, &g14v27_prot_table[prot_class],
-                                        AGXW_G17_MAX_OBJECT_PAGES, 1);
+                                        AGXW_G17_MAX_OBJECT_PAGES, NULL);
     if (st != 0)
         return st;
     return lower_half ? clean_lower_root_tables(b) : agxw_g14_v27_2_boot_mirror_l2(b);
@@ -1919,7 +1921,7 @@ static int pmgr_set_domain(struct agxw_g17_boot *b, uint32_t offset, uint32_t ta
 static int admit_clock(struct agxw_g17_boot *b, const struct agxw_g17_boot_config *config)
 {
     (void)config;
-    return agxw_boot_admit_clock(b, 0, 0);
+    return agxw_boot_admit_clock(b, AGXW_CLOCK_COUNTER_ONLY);
 }
 
 static int fail_boot(struct agxw_g17_boot *b, uint32_t stage, int status, uint64_t detail)
@@ -2767,6 +2769,7 @@ static const struct agxw_ttbat_policy g14_ttbat_policy = {
     .validate_ttbs_strict = 1u,
     .publish_or_valid = 0u,
     .check_soc_held = 0u,
+    .null_is_state = 1u,
     .redirect_needs_stop = 0u,
     .redirect_tlbi_all = 0u,
     .check_job_contexts = 1u,

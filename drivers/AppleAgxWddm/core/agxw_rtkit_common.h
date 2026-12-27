@@ -70,6 +70,13 @@ struct agxw_asc_mbox_cfg {
     uint8_t drain_all_started; /* 1 = drain all started roles when TX FIFO full */
 };
 
+enum agxw_rtkit_buffers {
+    AGXW_RTKIT_HOST_ALLOC,       /* AGX3/G18 require an AP-provided buffer. */
+    AGXW_RTKIT_COPROC_ALLOC,     /* G14 requests at least one page for a zero IOVA. */
+    AGXW_RTKIT_COPROC_OPTIONAL,  /* G16X can echo zero without an allocator. */
+    AGXW_RTKIT_ECHO_ONLY,        /* G15 echoes firmware-provided requests. */
+};
+
 struct agxw_rtkit_policy {
     uint32_t min_ver;
     uint32_t max_ver;
@@ -77,7 +84,10 @@ struct agxw_rtkit_policy {
     uint32_t tx_run_us;
     uint32_t epmap_autostart_mask; /* bitmask of system endpoints 1..31 to STARTEP on last EPMAP */
     uint8_t num_roles;             /* 1 (G14/G15/G16X) or AGXW_G17_ROLES (AGX3/G18) */
-    uint8_t coproc_places_buffers; /* 1 = echo non-zero IOVA (G14/G15/G16X); 0 = strict iova==0 */
+    enum agxw_rtkit_buffers buffers;
+    uint8_t last_app_ep;           /* last application endpoint routed to the role trace */
+    uint8_t accept_coreanalytics;
+    uint8_t accept_tracekit;
     uint8_t allow_warm_epmap;      /* 1 = AGX3 warm restart EPMAP reply */
     uint8_t epmap_cont_bit0;       /* 1 = set bit 0 on non-last EPMAP reply (all except G16X) */
     uint8_t send_pwr_on_epmap;     /* 1 = G16X sends IOP PWR ON at EPMAP last & AP PWR on IOP ACK */
@@ -88,7 +98,6 @@ struct agxw_rtkit_policy {
     uint8_t echo_syslog_init;      /* 1 = echo SYSLOG_INIT (G14/G16X); 0 = silent (AGX3/G18) */
     uint8_t echo_debug_nonbuf;     /* 1 = echo non-buf DEBUG/TRACEKIT msgs (G14) */
     uint8_t crashlog_once;         /* 1 = second crashlog msg triggers crash (G15/AGX3/G18) */
-    uint8_t crashlog_echo_simple;  /* 1 = G15 echoes crashlog/sys buf_req unchanged without alloc */
     uint8_t crashlog_check_view;   /* 1 = AGX3 checks crash_view_va */
     uint8_t crashlog_mark_match;   /* 1 = G14/G15 unconditionally sets crashlog_matches_view=1 */
     uint8_t handle_initdata_ack;   /* 1 = G16X/AGX3/G18 recognize INITDATA_ACK */

@@ -609,7 +609,7 @@ static const struct ntasi_agx_uat_prot g15_prot_lower = {1, 2, 1, 0, 2, 0, 1};
 
 static int admit_clock(struct agxw_g17_boot *b)
 {
-    return agxw_boot_admit_clock(b, 0, 0);
+    return agxw_boot_admit_clock(b, AGXW_CLOCK_QPC_IF_PRESENT);
 }
 
 uint64_t agxw_g15_boot_reserve_fw_va(struct agxw_g15_boot_state *s, uint64_t bytes)
@@ -627,14 +627,14 @@ int agxw_g15_boot_map_fw(struct agxw_g17_boot *b, uint64_t va, uint64_t physical
 {
     struct ntasi_agx_uat_prot prot = g15_prot(prot_class);
     return agxw_boot_map_contiguous_pages(b, va, physical, pages, &prot,
-                                          AGXW_G17_MAX_OBJECT_PAGES, 1);
+                                          AGXW_G17_MAX_OBJECT_PAGES, NULL);
 }
 
 int agxw_g15_boot_map_lower(struct agxw_g17_boot *b, uint64_t va, uint64_t physical,
                             uint32_t pages)
 {
     return agxw_boot_map_contiguous_pages(b, va, physical, pages, &g15_prot_lower,
-                                          AGXW_G17_MAX_OBJECT_PAGES, 1);
+                                          AGXW_G17_MAX_OBJECT_PAGES, NULL);
 }
 
 static int alloc_fw_obj(struct agxw_g17_boot *b, struct agxw_g15_boot_state *s,
@@ -718,7 +718,10 @@ static const struct agxw_rtkit_policy g15_rtkit_policy_boot = {
     .tx_run_us = WAIT_TX_BOOT_US,
     .epmap_autostart_mask = UINT32_C(1) << EP_CRASHLOG,
     .num_roles = 1u,
-    .coproc_places_buffers = 1u,
+    .buffers = AGXW_RTKIT_ECHO_ONLY,
+    .last_app_ep = AGXW_RTKIT_EP_INITDATA,
+    .accept_coreanalytics = 0u,
+    .accept_tracekit = 0u,
     .allow_warm_epmap = 0u,
     .epmap_cont_bit0 = 1u,
     .send_pwr_on_epmap = 0u,
@@ -729,7 +732,6 @@ static const struct agxw_rtkit_policy g15_rtkit_policy_boot = {
     .echo_syslog_init = 0u,
     .echo_debug_nonbuf = 0u,
     .crashlog_once = 1u,
-    .crashlog_echo_simple = 1u,
     .crashlog_check_view = 0u,
     .crashlog_mark_match = 1u,
     .handle_initdata_ack = 0u,
@@ -747,7 +749,10 @@ static const struct agxw_rtkit_policy g15_rtkit_policy_run = {
     .tx_run_us = WAIT_TX_RUN_US,
     .epmap_autostart_mask = UINT32_C(1) << EP_CRASHLOG,
     .num_roles = 1u,
-    .coproc_places_buffers = 1u,
+    .buffers = AGXW_RTKIT_ECHO_ONLY,
+    .last_app_ep = AGXW_RTKIT_EP_INITDATA,
+    .accept_coreanalytics = 0u,
+    .accept_tracekit = 0u,
     .allow_warm_epmap = 0u,
     .epmap_cont_bit0 = 1u,
     .send_pwr_on_epmap = 0u,
@@ -758,7 +763,6 @@ static const struct agxw_rtkit_policy g15_rtkit_policy_run = {
     .echo_syslog_init = 0u,
     .echo_debug_nonbuf = 0u,
     .crashlog_once = 1u,
-    .crashlog_echo_simple = 1u,
     .crashlog_check_view = 0u,
     .crashlog_mark_match = 1u,
     .handle_initdata_ack = 0u,
@@ -2824,6 +2828,7 @@ static const struct agxw_ttbat_policy g15_ttbat_policy = {
     .validate_ttbs_strict = 1u,
     .publish_or_valid = 0u,
     .check_soc_held = 0u,
+    .null_is_state = 1u,
     .redirect_needs_stop = 0u,
     .redirect_tlbi_all = 0u,
     .check_job_contexts = 1u,

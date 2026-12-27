@@ -205,7 +205,7 @@ static int ttbat_usable(const struct agxw_g17_boot *b, const struct agxw_ttbat_p
         return 0;
     if (p->check_crashed && (b->roles[0].crashed || b->roles[1].crashed))
         return 0;
-    if (!p->check_crashed && b->powered_off)
+    if (!p->check_crashed && !p->allow_powered_off_live && b->powered_off)
         return 0;
     if (p->check_soc_held && b->soc_held)
         return 0;
@@ -287,7 +287,7 @@ int agxw_boot_publish_context_common(struct agxw_g17_boot *b,
                                      uint32_t ctx, uint64_t ttb0, uint64_t ttb1)
 {
     if (b == NULL || policy == NULL)
-        return AGXW_G17_BOOT_ERR_ARGUMENT;
+        return policy && policy->null_is_state ? AGXW_G17_BOOT_ERR_STATE : AGXW_G17_BOOT_ERR_ARGUMENT;
     if (!ttbat_usable(b, policy))
         return policy->publish_or_valid ? AGXW_G17_BOOT_ERR_ARGUMENT : AGXW_G17_BOOT_ERR_STATE;
     if (!ttbat_valid_args(policy, ctx, ttb0, ttb1, 0, 1))
@@ -300,7 +300,7 @@ int agxw_boot_replace_context_common(struct agxw_g17_boot *b,
                                      uint32_t ctx, uint64_t ttb0, uint64_t ttb1)
 {
     if (b == NULL || policy == NULL)
-        return AGXW_G17_BOOT_ERR_ARGUMENT;
+        return policy && policy->null_is_state ? AGXW_G17_BOOT_ERR_STATE : AGXW_G17_BOOT_ERR_ARGUMENT;
     if (!ttbat_usable(b, policy))
         return policy->publish_or_valid ? AGXW_G17_BOOT_ERR_ARGUMENT : AGXW_G17_BOOT_ERR_STATE;
     if (!ttbat_valid_args(policy, ctx, ttb0, ttb1, 1, 0))
@@ -315,7 +315,7 @@ int agxw_boot_redirect_context_common(struct agxw_g17_boot *b,
     int live;
 
     if (b == NULL || policy == NULL)
-        return AGXW_G17_BOOT_ERR_ARGUMENT;
+        return policy && policy->null_is_state ? AGXW_G17_BOOT_ERR_STATE : AGXW_G17_BOOT_ERR_ARGUMENT;
     if (ctx < policy->min_ctx || ctx > policy->max_ctx)
         return AGXW_G17_BOOT_ERR_ARGUMENT;
     live = ttbat_usable(b, policy);
@@ -323,15 +323,14 @@ int agxw_boot_redirect_context_common(struct agxw_g17_boot *b,
         return agxw_boot_replace_context_common(b, policy, ctx, ttb0, ttb1);
     if (!ttbat_valid_args(policy, ctx, ttb0, ttb1, 1, 0))
         return AGXW_G17_BOOT_ERR_ARGUMENT;
-    if (b->config.regions[AGXW_G17_REGION_TTBS].cpu == NULL)
-        return AGXW_G17_BOOT_ERR_STATE;
     if (!live && policy->redirect_needs_stop) {
-        if (!b->attempted || b->ops.barrier == NULL || b->ops.tlbi_all == NULL ||
-            !(b->faulted || b->trace.retained))
-            return AGXW_G17_BOOT_ERR_STATE;
         if (policy->check_job_contexts && ttb0 == 0u && ttb1 == 0u &&
             ctx < 64u && (b->job_contexts & (UINT64_C(1) << ctx)) != 0u)
             return AGXW_G17_BOOT_ERR_BUSY;
+        if (!b->attempted ||
+            (policy->require_redirect_ops && (b->ops.barrier == NULL || b->ops.tlbi_all == NULL)) ||
+            !(b->faulted || b->trace.retained))
+            return AGXW_G17_BOOT_ERR_STATE;
         return ttbat_write_slot(b, policy, ctx, ttb0, ttb1, 0, 0, policy->redirect_tlbi_all);
     }
     if (b->powered_off && !policy->validate_ttbs_strict)
@@ -341,8 +340,7 @@ int agxw_boot_redirect_context_common(struct agxw_g17_boot *b,
 
 /* ---- Cluster C: Clock Admission -------------------------------------------- */
 
-int agxw_boot_admit_clock(struct agxw_g17_boot *b, int require_qpc_windows,
-                          int encode_agx3_detail)
+int agxw_boot_admit_clock(struct agxw_g17_boot *b, enum agxw_clock_policy policy)
 {
     struct agxw_g17_clock_record *c;
     uint64_t hz, qhz;
@@ -365,7 +363,7 @@ int agxw_boot_admit_clock(struct agxw_g17_boot *b, int require_qpc_windows,
     memcpy(c->windows, b->config.counter_windows, sizeof(c->windows));
     b->ticks_per_us = 0u;
 
-    if (qhz != 0u) {
+    if (policy != AGXW_CLOCK_COUNTER_ONLY && qhz != 0u) {
         for (uint32_t w = 0u; w < AGXW_G17_CLOCK_WINDOWS; w++) {
             const uint64_t ct = c->windows[w].counter_ticks;
             const uint64_t qt = c->windows[w].qpc_ticks;
@@ -387,23 +385,26 @@ int agxw_boot_admit_clock(struct agxw_g17_boot *b, int require_qpc_windows,
     if (hz == 0u || (hz % 1000000u) != 0u ||
         hz / 1000000u > AGXW_G17_COUNTER_MAX_TICKS_PER_US) {
         c->check = AGXW_G17_CLOCK_UNSUPPORTED;
+        if (policy == AGXW_CLOCK_COUNTER_ONLY)
+            return AGXW_G17_BOOT_ERR_ARGUMENT;
         return agxw_boot_fail_trace(
             b, AGXW_G17_BOOT_ERR_ARGUMENT,
-            encode_agx3_detail ? (UINT64_C(0xC0F0000000000000) | (hz & 0xffffffffu)) : hz);
+            policy == AGXW_CLOCK_QPC_REQUIRED ? (UINT64_C(0xC0F0000000000000) | (hz & 0xffffffffu)) : hz);
     }
 
-    if (require_qpc_windows || qhz != 0u) {
+    if (policy == AGXW_CLOCK_QPC_REQUIRED ||
+        (policy == AGXW_CLOCK_QPC_IF_PRESENT && qhz != 0u)) {
         if (best_idx == UINT32_MAX || measured == 0u) {
             c->check = AGXW_G17_CLOCK_NOT_MEASURED;
             return agxw_boot_fail_trace(
                 b, AGXW_G17_BOOT_ERR_ARGUMENT,
-                encode_agx3_detail ? (UINT64_C(0xC0F2000000000000) | (hz & 0xffffffffu)) : 0u);
+                policy == AGXW_CLOCK_QPC_REQUIRED ? (UINT64_C(0xC0F2000000000000) | (hz & 0xffffffffu)) : 0u);
         }
         if (measured < hz / 2u || measured > hz * 2u) {
             c->check = AGXW_G17_CLOCK_MISMATCH;
             return agxw_boot_fail_trace(
                 b, AGXW_G17_BOOT_ERR_ARGUMENT,
-                encode_agx3_detail
+                policy == AGXW_CLOCK_QPC_REQUIRED
                     ? (UINT64_C(0xC0F1000000000000) | ((hz / 1000000u) << 32) |
                        ((measured / 1000u) & 0xffffffffu))
                     : measured);
@@ -595,7 +596,7 @@ int agxw_boot_pmgr_transition(struct agxw_g17_boot *b, uint32_t win, uint32_t of
 
 int agxw_boot_map_contiguous_pages(struct agxw_g17_boot *b, uint64_t va, uint64_t phys,
                                    uint32_t pages, const struct ntasi_agx_uat_prot *prot,
-                                   uint32_t chunk_max, int record_uat_status)
+                                   uint32_t chunk_max, uint64_t *failed_va)
 {
     uint64_t pa_list[AGXW_G17_MAX_OBJECT_PAGES];
     uint32_t done = 0u;
@@ -618,8 +619,9 @@ int agxw_boot_map_contiguous_pages(struct agxw_g17_boot *b, uint64_t va, uint64_
                                                pa_list, n, prot, b->journal,
                                                AGXW_G17_MAX_OBJECT_PAGES);
             if (st != AGXW_KERNEL_UAT_OK) {
-                if (record_uat_status)
-                    b->trace.uat_status = st;
+                b->trace.uat_status = st;
+                if (failed_va != NULL)
+                    *failed_va = va + (uint64_t)done * AGXW_COMMON_PAGE;
                 return AGXW_G17_BOOT_ERR_UAT;
             }
         }

@@ -152,6 +152,28 @@ static inline uint32_t agxw_div_ceil32(uint32_t a, uint32_t b)
     return (a + b - 1u) / b;
 }
 
+/* Firmware-visible memory requires volatile, naturally aligned reads. */
+static inline int agxw_vol_all_zero(const uint8_t *p, size_t n)
+{
+    while (n && ((uintptr_t)p & 7u)) {
+        if (agxw_vol_ld8(p++, 0u))
+            return 0;
+        n--;
+    }
+    while (n >= 8u) {
+        if (agxw_vol_ld64(p, 0u))
+            return 0;
+        p += 8u;
+        n -= 8u;
+    }
+    while (n) {
+        if (agxw_vol_ld8(p++, 0u))
+            return 0;
+        n--;
+    }
+    return 1;
+}
+
 static inline int agxw_bytes_all_zero(const uint8_t *p, size_t n)
 {
     for (size_t i = 0u; i < n; i++) {
@@ -329,6 +351,9 @@ struct agxw_ttbat_policy {
     uint8_t publish_or_valid;      /* 1 = ((ttb0 | ttb1) & VALID) on publish (AGX3/G18) */
     uint8_t check_soc_held;        /* 1 = usable() rejects soc_held */
     uint8_t check_crashed;         /* 1 = usable() rejects roles[0..1].crashed (AGX3) */
+    uint8_t require_redirect_ops; /* AGX3 requires barrier and invalidate callbacks */
+    uint8_t allow_powered_off_live; /* G18 uses running/faulted for the live lock decision */
+    uint8_t null_is_state;         /* G14/G15 report a missing context as ERR_STATE */
     uint8_t redirect_needs_stop;   /* 1 = redirect while stopped needs attempted && (faulted||retained) */
     uint8_t redirect_tlbi_all;     /* 1 = stopped redirect uses tlbi_all (G18) */
     uint8_t check_job_contexts;    /* 1 = clear checks b->job_contexts */
@@ -350,8 +375,13 @@ int agxw_boot_redirect_context_common(struct agxw_g17_boot *b,
 
 /* ---- Cluster C: Clock admission, P-state cap, PMGR transition -------------- */
 
-int agxw_boot_admit_clock(struct agxw_g17_boot *b, int require_qpc_windows,
-                          int encode_agx3_detail);
+enum agxw_clock_policy {
+    AGXW_CLOCK_COUNTER_ONLY, /* G14 records QPC windows for diagnostics only. */
+    AGXW_CLOCK_QPC_IF_PRESENT,
+    AGXW_CLOCK_QPC_REQUIRED,
+};
+
+int agxw_boot_admit_clock(struct agxw_g17_boot *b, enum agxw_clock_policy policy);
 
 typedef uint32_t (*agxw_effort_ceiling_fn)(uint32_t effort, uint32_t max_cap, uint32_t thermal_cap);
 
@@ -400,7 +430,7 @@ int agxw_boot_pmgr_transition(struct agxw_g17_boot *b, uint32_t win, uint32_t of
 
 int agxw_boot_map_contiguous_pages(struct agxw_g17_boot *b, uint64_t va, uint64_t phys,
                                    uint32_t pages, const struct ntasi_agx_uat_prot *prot,
-                                   uint32_t chunk_max, int record_uat_status);
+                                   uint32_t chunk_max, uint64_t *failed_va);
 
 int agxw_boot_map_pages_list(struct agxw_g17_boot *b, uint64_t va, const uint64_t *pa_list,
                              uint32_t pages, const struct ntasi_agx_uat_prot *prot,

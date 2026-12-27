@@ -457,7 +457,10 @@ static const struct agxw_rtkit_policy agx3_rtkit_policy = {
     .epmap_autostart_mask = (1u << EP_CRASHLOG) | (1u << EP_SYSLOG) | (1u << EP_DEBUG) |
                             (1u << EP_IOREPORT) | (1u << EP_OSLOG) | (1u << EP_TRACEKIT),
     .num_roles = AGXW_G17_ROLES,
-    .coproc_places_buffers = 0u,
+    .buffers = AGXW_RTKIT_HOST_ALLOC,
+    .last_app_ep = UINT8_MAX,
+    .accept_coreanalytics = 0u,
+    .accept_tracekit = 1u,
     .allow_warm_epmap = 1u,
     .epmap_cont_bit0 = 1u,
     .send_pwr_on_epmap = 0u,
@@ -468,7 +471,6 @@ static const struct agxw_rtkit_policy agx3_rtkit_policy = {
     .echo_syslog_init = 0u,
     .echo_debug_nonbuf = 0u,
     .crashlog_once = 1u,
-    .crashlog_echo_simple = 0u,
     .crashlog_check_view = 1u,
     .crashlog_mark_match = 0u,
     .handle_initdata_ack = 1u,
@@ -670,7 +672,7 @@ static int admit(struct agxw_g17_boot *b)
     }
 
     {
-        int clock_st = agxw_boot_admit_clock(b, 1, 1);
+        int clock_st = agxw_boot_admit_clock(b, AGXW_CLOCK_QPC_REQUIRED);
         if (clock_st != 0)
             return clock_st;
     }
@@ -849,6 +851,7 @@ static struct agxw_ttbat_policy agx3_ttbat_policy(const struct agxw_g17_boot *b)
         .publish_or_valid = 1u,
         .check_soc_held = 0u,
         .check_crashed = 1u,
+        .require_redirect_ops = 1u,
         .redirect_needs_stop = 1u,
         .redirect_tlbi_all = 0u,
         .check_job_contexts = 1u,
