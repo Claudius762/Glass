@@ -47,6 +47,7 @@ AuroraCameraMft.dll = 1,, ;effects
 %ManufacturerName% = Models,NT$ARCH$.10.0...26100
 
 [Models.NT$ARCH$.10.0...26100]
+%AppleIsp.DeviceDesc% = AppleIsp_Install, ACPI\AURAISP0
 %AppleIsp.DeviceDesc% = AppleIsp_Install, ACPI\NTAS0090
 %AppleIsp.DeviceDesc% = AppleIsp_Install, ACPI\AURA6037
 %AppleIsp.DeviceDesc% = AppleIsp_Install, ACPI\AURA8190
