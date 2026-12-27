@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "AppleDisplayDirectPlatform.h"
 #include "AppleDisplayDirectCore.h"
-#include "../../common/adt/AppleAdtCore.h"
+#include "../../common/adt/AppleAdtWin.h"
 #if defined(_M_ARM64) || defined(__aarch64__)
 #include <intrin.h>
 #endif
@@ -356,27 +356,19 @@ static const struct asi_dcp_board_config *DirectAdtLookupBoard(
     _In_ const struct asi_dcp_board_config *Detected)
 {
 #if defined(_M_ARM64) || defined(__aarch64__)
-    PHYSICAL_ADDRESS AdtPhys;
-    uint64_t Mmfr0;
-    uint64_t AdtPa;
-    const uint8_t *Probe;
+    APPLE_ADT_WIN_MAP Probe;
     DIRECT_ADT_TARGET_QUERY Query;
 
     if (Detected == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return NULL;
 
-    Mmfr0 = (uint64_t)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 7, 0));
-    AdtPa = AppleAdtAuraEl2PaFromMmfr0(Mmfr0);
-    AdtPhys.QuadPart = (LONGLONG)AdtPa;
-    Probe = (const uint8_t *)MmMapIoSpaceEx(AdtPhys, APPLE_ADT_PROBE_BYTES,
-                                            PAGE_READONLY);
-    if (Probe == NULL)
+    if (!AppleAdtWinMapProbe(&Probe))
         return NULL;
 
     RtlZeroMemory(&Query, sizeof(Query));
-    (VOID)AppleAdtWalkProps(Probe, APPLE_ADT_PROBE_BYTES,
+    (VOID)AppleAdtWalkProps(Probe.Bytes, Probe.Size,
                             DirectAdtTargetCallback, &Query);
-    MmUnmapIoSpace((PVOID)Probe, APPLE_ADT_PROBE_BYTES);
+    AppleAdtWinUnmap(&Probe);
 
     if (!Query.Found)
         return NULL;
