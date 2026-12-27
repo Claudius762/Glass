@@ -44,8 +44,8 @@ REPO = Path(__file__).resolve().parents[1]
 # Drivers held to these rules. Additive by design: another workstream adding
 # its own directory here should not have to touch anything else.
 GUARDED_DRIVERS = (
-    "drivers/AppleDisplay",
-    "drivers/AppleDcp",
+    "common/display",
+    "common/dcp",
     "drivers/AppleMesaBio",
     "drivers/AppleSepAttest",
     "drivers/AppleAvd",

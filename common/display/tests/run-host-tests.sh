@@ -260,8 +260,8 @@ input_missing() {
 }
 
 if [ -n "$tree_arg" ]; then
-    root=$(CDPATH= cd -- "$tree_arg/drivers/AppleDisplay" 2>/dev/null && pwd) ||
-        input_missing "the tree $tree_arg has no drivers/AppleDisplay"
+    root=$(CDPATH= cd -- "$tree_arg/common/display" 2>/dev/null && pwd) ||
+        input_missing "the tree $tree_arg has no common/display"
 else
     root=$script_root
 fi
@@ -315,36 +315,36 @@ build_and_run "$compiler" brightness \
     "$root/AppleDisplayBrightnessCore.c" \
     "$root/tests/AppleDisplayBrightnessCoreTests.c"
 build_and_run "$compiler" j813 \
-    "$root/AppleDisplayDirectCore.c" "$root/../AppleDart/AppleDartCore.c" \
-    "$root/../AppleDart/AppleDartT8110HandoffMmioCore.c" \
+    "$root/AppleDisplayDirectCore.c" "$root/../../drivers/AppleDart/AppleDartCore.c" \
+    "$root/../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.c" \
     "$root/tests/AppleDisplayDirectCoreTests.c"
 if command -v clang >/dev/null 2>&1; then
     build_and_run clang j813-sanitize -fsanitize=address,undefined \
-        "$root/AppleDisplayDirectCore.c" "$root/../AppleDart/AppleDartCore.c" \
-        "$root/../AppleDart/AppleDartT8110HandoffMmioCore.c" \
+        "$root/AppleDisplayDirectCore.c" "$root/../../drivers/AppleDart/AppleDartCore.c" \
+        "$root/../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.c" \
         "$root/tests/AppleDisplayDirectCoreTests.c"
 fi
 j813_session_sources="$root/AppleDisplayDirectSessionCore.c
     $root/AppleDisplayDirectScanoutCore.c
     $root/AppleDisplayDirectCore.c
     $root/AppleDisplayModeCore.c
-    $root/../AppleDart/AppleDartCore.c
-    $root/../AppleDart/AppleDartHandoffCore.c
-    $root/../AppleDart/AppleDartT8110HandoffMmioCore.c
-    $root/../AppleRtkit/AppleAscCore.c
-    $root/../AppleRtkit/AppleRtkitCore.c
-    $root/../AppleRtkit/AppleRtkitRuntimeCore.c
-    $root/../AppleRtkit/AppleAfkCore.c
-    $root/../AppleRtkit/AppleAfkRuntimeCore.c
-    $root/../AppleDcp/AppleDcpRtkitTransportCore.c
-    $root/../AppleDcp/AppleDcpAfkTransportCore.c
-    $root/../AppleDcp/AppleDcpDcpepCore.c
-    $root/../AppleDcp/AppleDcpDcpepRuntimeCore.c
-    $root/../AppleDcp/AppleDcpIomfbCore.c
-    $root/../AppleDcp/AppleDcpIomfbV26ClientCore.c
-    $root/../AppleDcp/AppleDcpIomfbV26Core.c
-    $root/../AppleDcp/AppleDcpIomfbV27Core.c
-    $root/../AppleDcp/AppleDcpSystemV26Core.c
+    $root/../../drivers/AppleDart/AppleDartCore.c
+    $root/../../drivers/AppleDart/AppleDartHandoffCore.c
+    $root/../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.c
+    $root/../../drivers/AppleRtkit/AppleAscCore.c
+    $root/../../drivers/AppleRtkit/AppleRtkitCore.c
+    $root/../../drivers/AppleRtkit/AppleRtkitRuntimeCore.c
+    $root/../../drivers/AppleRtkit/AppleAfkCore.c
+    $root/../../drivers/AppleRtkit/AppleAfkRuntimeCore.c
+    $root/../dcp/AppleDcpRtkitTransportCore.c
+    $root/../dcp/AppleDcpAfkTransportCore.c
+    $root/../dcp/AppleDcpDcpepCore.c
+    $root/../dcp/AppleDcpDcpepRuntimeCore.c
+    $root/../dcp/AppleDcpIomfbCore.c
+    $root/../dcp/AppleDcpIomfbV26ClientCore.c
+    $root/../dcp/AppleDcpIomfbV26Core.c
+    $root/../dcp/AppleDcpIomfbV27Core.c
+    $root/../dcp/AppleDcpSystemV26Core.c
     $root/tests/AppleDisplayDirectSessionCoreTests.c"
 # Simulated-DCP replay of the J813 session. J813_SESSION_REPLAY_DIR, if set,
 # receives one JSONL transcript per run (the repeatable artifact).
@@ -422,8 +422,8 @@ build_and_run "$compiler" dcp-resources \
     "$root/AppleDisplayDcpResourceCore.c" \
     "$root/tests/AppleDisplayDcpResourceCoreTests.c"
 build_and_run "$compiler" scanout-map \
-    "$root/../AppleDart/AppleDartCore.c" \
-    "$root/../AppleDart/AppleDartHandoffCore.c" \
+    "$root/../../drivers/AppleDart/AppleDartCore.c" \
+    "$root/../../drivers/AppleDart/AppleDartHandoffCore.c" \
     "$root/AppleDisplayScanoutMapCore.c" \
     "$root/tests/AppleDisplayScanoutMapCoreTests.c"
 build_and_run "$compiler" scanout-state \
@@ -485,8 +485,8 @@ if command -v clang >/dev/null 2>&1; then
         "$root/tests/AppleDisplayDcpResourceCoreTests.c" \
         -fsanitize=address,undefined
     build_and_run clang scanout-map-sanitize \
-        "$root/../AppleDart/AppleDartCore.c" \
-        "$root/../AppleDart/AppleDartHandoffCore.c" \
+        "$root/../../drivers/AppleDart/AppleDartCore.c" \
+        "$root/../../drivers/AppleDart/AppleDartHandoffCore.c" \
         "$root/AppleDisplayScanoutMapCore.c" \
         "$root/tests/AppleDisplayScanoutMapCoreTests.c" \
         -fsanitize=address,undefined

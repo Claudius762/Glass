@@ -7,12 +7,12 @@
 #include "AppleDisplayDirectV3Diagnostics.h"
 #include "AppleDisplayDartPlatform.h"
 #include "AppleDisplaySwapCore.h"
-#include "../AppleDcp/AppleDcpDcpepRuntimeCore.h"
-#include "../AppleDcp/AppleDcpIomfbCore.h"
-#include "../AppleDcp/AppleDcpAfkTransportCore.h"
-#include "../AppleDcp/AppleDcpIbootRuntimeCore.h"
-#include "../AppleDcp/AppleDcpIbootPolicyCore.h"
-#include "../AppleDcp/AppleDcpRtkitTransportCore.h"
+#include "../dcp/AppleDcpDcpepRuntimeCore.h"
+#include "../dcp/AppleDcpIomfbCore.h"
+#include "../dcp/AppleDcpAfkTransportCore.h"
+#include "../dcp/AppleDcpIbootRuntimeCore.h"
+#include "../dcp/AppleDcpIbootPolicyCore.h"
+#include "../dcp/AppleDcpRtkitTransportCore.h"
 
 /*
  * IOMFB AP-client mode selector, read from the device driver key at

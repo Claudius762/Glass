@@ -4,9 +4,9 @@
 
 #include <ntddk.h>
 
-#include "../AppleDart/AppleDartHandoffCore.h"
-#include "../AppleDart/AppleDartInheritedLookupCore.h"
-#include "../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../drivers/AppleDart/AppleDartHandoffCore.h"
+#include "../../drivers/AppleDart/AppleDartInheritedLookupCore.h"
+#include "../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 
 #define APPLE_DISPLAY_DCP_DART_SID 5u
 #define APPLE_DISPLAY_T6000_DCP_DART_SID 0u

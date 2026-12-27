@@ -3,7 +3,7 @@
 #define ASI_APPLE_DCP_DCPEP_RUNTIME_CORE_H
 
 #include "AppleDcpDcpepCore.h"
-#include "../AppleRtkit/AppleRtkitRuntimeCore.h"
+#include "../../drivers/AppleRtkit/AppleRtkitRuntimeCore.h"
 
 /*
  * ============================================================================

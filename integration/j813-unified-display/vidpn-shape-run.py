@@ -23,7 +23,7 @@ OPTION = 'Y'   # the expectations of the commit this copy ships in; the X' sibli
 
 R = pathlib.Path(__file__).resolve().parents[2]
 H = pathlib.Path(__file__).resolve().parent
-D = R / 'drivers/AppleDisplay'
+D = R / 'common/display'
 CORE = R / 'drivers/AppleAgxWddm/core'
 W = pathlib.Path('/path/to/worktree/aura-internal/build/windows-hardware')
 BOOT74 = W / 'display-j813-session-07/monitor-query-74-01/response.txt'

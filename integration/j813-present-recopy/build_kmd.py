@@ -33,7 +33,8 @@ DEF = re.compile(r'(?m)^(?:static\s+|FORCEINLINE\s+|__forceinline\s+|inline\s+)*
 
 def include_flags():
     """Every driver header directory except km/ (the real AppleAgxWddm.h stays out)."""
-    dirs = sorted({str(p.parent) for p in (R / 'drivers').rglob('*.h') if p.parent != K})
+    dirs = sorted({str(p.parent) for root in (R / 'drivers', R / 'common')
+                   for p in root.rglob('*.h') if p.parent != K})
     return [x for d in dirs for x in ('-I', d)]
 
 
@@ -100,9 +101,9 @@ def generate(out, rev=None, mutate=()):
     out.mkdir(parents=True, exist_ok=True)
     disp = apply_mutants(source('drivers/AppleAgxWddm/km/AppleAgxWddmDisplay.c', rev), mutate)
     hdr = source('drivers/AppleAgxWddm/km/AppleAgxWddm.h', rev)
-    gpu_if = source('drivers/AppleDisplay/AppleDisplayGpuInterface.h', rev)
-    adisp = source('drivers/AppleDisplay/AppleDisplay.h', rev)
-    present_core = source('drivers/AppleDisplay/AppleDisplayPresentCore.h', rev)
+    gpu_if = source('common/display/AppleDisplayGpuInterface.h', rev)
+    adisp = source('common/display/AppleDisplay.h', rev)
+    present_core = source('common/display/AppleDisplayPresentCore.h', rev)
     defs = definitions(disp)
     keep = closure(disp, defs, ROOTS)
     funcs = sorted(keep, key=lambda f: defs[f][0])
@@ -171,7 +172,7 @@ if __name__ == '__main__':
 
 def display_cores():
     """The J813 session sources the AppleDisplay host tests build (run-host-tests.sh)."""
-    a = R / 'drivers/AppleDisplay'
+    a = R / 'common/display'
     sess = (a / 'tests/run-host-tests.sh').read_text().split('j813_session_sources="', 1)[1].split('"', 1)[0]
     sess = sess.replace('$root', str(a)).split()
     assert sess[-1].endswith('tests/AppleDisplayDirectSessionCoreTests.c')
@@ -187,7 +188,7 @@ def build(out, rev=None, extra_kmd_flags=(), mutate=()):
            '-Wno-unused-variable', '-Wno-unused-but-set-variable', '-Wno-missing-braces', '-Wno-unused-value',
            '-Werror=implicit-function-declaration', '-Werror=incompatible-pointer-types', '-Werror=int-conversion',
            '-Werror=return-type', *san, *extra_kmd_flags, '-I', str(H), '-I', str(out)] + include_flags()
-    dcp = [cc, '-c', '-std=c11', '-g', '-Wall', '-Wextra', '-Werror', *san, '-I', str(R / 'drivers/AppleDisplay'),
+    dcp = [cc, '-c', '-std=c11', '-g', '-Wall', '-Wextra', '-Werror', *san, '-I', str(R / 'common/display'),
            '-I', str(H)]
     jobs = [(kmd, out / 'kmd-tu.c', 'kmd-tu.o'), (dcp, H / 'dcp-model.c', 'dcp-model.o')]
     jobs += [(dcp, s, s.stem + '.o') for s in display_cores()]

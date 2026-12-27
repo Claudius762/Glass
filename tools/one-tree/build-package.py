@@ -45,7 +45,7 @@ REPO = Path(subprocess.check_output(['/usr/bin/git', '-C', str(HERE), 'rev-parse
 PINS = json.loads((HERE / 'PINS.json').read_text())
 GIT_ENV = {'GIT_NO_LAZY_FETCH': '1', 'PATH': '/usr/bin:/bin', 'HOME': os.path.expanduser('~')}
 EXPORT_PATHS = ['drivers/AppleAgxWddm', 'common', 'drivers/AppleRtkit', 'drivers/AppleDart',
-                'drivers/AppleDcp', 'drivers/AppleDisplay', 'umd', 'gpu/honeykrisp-port', 'gpu/dxvk-port',
+                'umd', 'gpu/honeykrisp-port', 'gpu/dxvk-port',
                 'tools/one-tree']
 NO_NET = '(version 1)(allow default)(deny network-outbound (remote ip))(deny network-inbound (remote ip))'
 GIT_HERMETIC_ENV = {'PATH': '/usr/bin:/bin', 'HOME': '/var/empty', 'GIT_CONFIG_NOSYSTEM': '1',

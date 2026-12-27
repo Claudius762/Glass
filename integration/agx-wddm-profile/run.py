@@ -80,8 +80,8 @@ def main():
         if p.is_dir():
             cflags += ["/I" + str(p)]
     cflags += ["/I" + str(ROOT / "common/acpi")]
-    for p in ["AppleDart", "AppleDcp", "AppleDisplay", "AppleRtkit"]:
-        cflags += ["/I" + str(ROOT / "drivers" / p)]
+    for p in ["drivers/AppleDart", "common/dcp", "common/display", "drivers/AppleRtkit"]:
+        cflags += ["/I" + str(ROOT / p)]
     cflags += [
         "/clang:-Wno-everything"
     ]  # WDK warning policy is verified by the separate /W4 /WX driver build.

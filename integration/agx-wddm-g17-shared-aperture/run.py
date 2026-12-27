@@ -89,7 +89,7 @@ def main():
            tree / "drivers/AppleAgxWddm/core"]
     inc += sorted(p for p in (tree / "drivers/AppleAgxWddm/legacy-cores").iterdir() if p.is_dir())
     inc += [tree / "common/acpi", tree / "drivers/AppleRtkit",
-            tree / "drivers/AppleDart", tree / "drivers/AppleDcp", tree / "drivers/AppleDisplay",
+            tree / "drivers/AppleDart", tree / "common/dcp", tree / "common/display",
             tree / "drivers/AppleAgxWddm/km", HERE]
     # Production build-macos.sh flags, minus /GS and /guard:cf (no security
     # cookie or CFG runtime exists bare-metal) and plus the replay's
@@ -118,8 +118,7 @@ def main():
 
     def compile_one(src):
         obj = out / (src.stem + ".obj")
-        extra = ["/DAPPLE_DISPLAY_EMBEDDED_LIBRARY=1"] if src.name == "AppleDisplay.c" else []
-        cmd = cflags + extra + ["/Fo" + str(obj), "--", str(src)]
+        cmd = cflags + ["/Fo" + str(obj), "--", str(src)]
         # cwd = the output: clang-cl leaves a preprocessed .asm of a .S there.
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, cwd=out)
         return src, obj, cmd, p.returncode, p.stdout + p.stderr

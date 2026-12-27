@@ -69,7 +69,8 @@ def definitions(text):
 def include_flags(tree):
     """Every driver header directory except km/ (the real AppleAgxWddm.h stays out)."""
     km = tree / 'drivers/AppleAgxWddm/km'
-    dirs = sorted({str(p.parent) for p in (tree / 'drivers').rglob('*.h') if p.parent != km})
+    dirs = sorted({str(p.parent) for root in (tree / 'drivers', tree / 'common')
+                   for p in root.rglob('*.h') if p.parent != km})
     return [x for d in dirs for x in ('-I', d)]
 
 
@@ -77,7 +78,7 @@ def generate(tree, out):
     d = tree / 'drivers/AppleAgxWddm'
     disp = (d / 'km/AppleAgxWddmDisplay.c').read_text()
     hdr = (d / 'km/AppleAgxWddm.h').read_text()
-    a = tree / 'drivers/AppleDisplay'
+    a = tree / 'common/display'
     gpu_if, adisp, core = ((a / n).read_text() for n in ('AppleDisplayGpuInterface.h', 'AppleDisplay.h',
                                                          'AppleDisplayPresentCore.h'))
     defs = definitions(disp)
