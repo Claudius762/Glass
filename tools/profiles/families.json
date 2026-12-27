@@ -44,7 +44,6 @@
     ],
     "post_setup": [
       "agx-wddm",
-      "display",
       "display-ext",
       "display-ext-idd",
       "dp-audio",
@@ -114,9 +113,6 @@
       "ane",
       "avd",
       "ave"
-    ],
-    "display-split-legacy": [
-      "display"
     ]
   },
   "soc_families": {
@@ -129,8 +125,7 @@
       "nvme_boot_sart": "sart2",
       "traits": [
         "wireless-bcm",
-        "audio-mca",
-        "display-split-legacy"
+        "audio-mca"
       ],
       "laptop_traits": [
         "input-spi3"
@@ -156,8 +151,7 @@
       "nvme_boot_sart": "sart3",
       "traits": [
         "wireless-bcm",
-        "audio-mca",
-        "display-split-legacy"
+        "audio-mca"
       ],
       "laptop_traits": [
         "input-spi3"
@@ -183,8 +177,7 @@
       "nvme_boot_sart": "sart3",
       "traits": [
         "wireless-bcm",
-        "audio-mca",
-        "display-split-legacy"
+        "audio-mca"
       ],
       "laptop_traits": [
         "input-spi3"
@@ -210,8 +203,7 @@
       "nvme_boot_sart": "sart3",
       "traits": [
         "wireless-bcm",
-        "audio-mca",
-        "display-split-legacy"
+        "audio-mca"
       ],
       "laptop_traits": [],
       "imac_traits": [],
@@ -236,8 +228,7 @@
         "wireless-bcm",
         "audio-mca-aop",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [
         "input-mtp",
@@ -274,8 +265,7 @@
         "wireless-bcm",
         "audio-mca-aop",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [
         "input-mtp",
@@ -310,8 +300,7 @@
         "wireless-bcm",
         "audio-mca-aop",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [
         "input-mtp",
@@ -346,8 +335,7 @@
         "wireless-bcm",
         "audio-mca",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [],
       "imac_traits": [],
@@ -521,8 +509,7 @@
         "wireless-bcm",
         "audio-aop",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [
         "input-mtp",
@@ -553,8 +540,7 @@
         "wireless-bcm",
         "audio-aop",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [
         "input-mtp",
@@ -583,8 +569,7 @@
         "wireless-bcm",
         "audio-aop",
         "usb4",
-        "media-accel",
-        "display-split-legacy"
+        "media-accel"
       ],
       "laptop_traits": [
         "input-mtp",
