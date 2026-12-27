@@ -15,7 +15,7 @@
  * \_SB.SMC0 (ACPI\NTAS0032, AppleSmc) when that profile is built -- claims the
  * ASC block and the coprocessor SRAM as exclusive _CRS ranges and runs the
  * single RTKit session.  A second RTKit client on that one mailbox would
- * corrupt both sessions (see drivers/AppleLidAngle/AppleLidAngle.h).  This
+ * corrupt both sessions.  This
  * devnode (ACPI\NTAS0054) therefore publishes an EMPTY _CRS and reaches the
  * SMC only through the owner's GUID_DEVINTERFACE_APPLE_SMC device interface --
  * exactly the pattern drivers/AppleSmcBattery uses.
