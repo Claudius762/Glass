@@ -4,6 +4,7 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-dp-audio
+KMDF_OPT_FLAGS=(/O2)
 KMDF_MODEL=acx
 KMDF_INTEGRITY_CHECK=1
 KMDF_EXTRA_INCLUDES=(
