@@ -2,8 +2,8 @@
 #ifndef ASI_APPLE_DCP_RTKIT_TRANSPORT_CORE_H
 #define ASI_APPLE_DCP_RTKIT_TRANSPORT_CORE_H
 
-#include "../AppleDart/AppleDartHandoffCore.h"
-#include "../AppleRtkit/AppleRtkitRuntimeCore.h"
+#include "../../drivers/AppleDart/AppleDartHandoffCore.h"
+#include "../../drivers/AppleRtkit/AppleRtkitRuntimeCore.h"
 
 #define ASI_DCP_RTKIT_BUFFER_COUNT 4u
 

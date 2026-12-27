@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* J813 unified VidPN target shape: VIDPN-SHAPE-FAILURES.md.
- * Actual bodies (vidpn-shape.inc, extracted by vidpn-shape-run.py from drivers/AppleDisplay/AppleDisplay.c):
+ * Actual bodies (vidpn-shape.inc, extracted by vidpn-shape-run.py from common/display/AppleDisplay.c):
  * the explicit signal fill, the J813 DMM block (its predicate, the sample fill and the
  * AppleDisplayFillDmmSignalInfo macro), the signal compare, the source and target add and rebuild checks with
  * their census helpers, the cofunc enumeration (inner), the pinned-mode check, RecommendMonitorModes (inner) with

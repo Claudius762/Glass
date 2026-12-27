@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "AppleDisplayDirectPlatform.h"
 #include "AppleDisplayDirectCore.h"
-#include "../../common/adt/AppleAdtWin.h"
+#include "../adt/AppleAdtWin.h"
 #if defined(_M_ARM64) || defined(__aarch64__)
 #include <intrin.h>
 #endif

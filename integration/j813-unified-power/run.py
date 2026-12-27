@@ -49,7 +49,7 @@ H = pathlib.Path(__file__).resolve().parent
 R = H.parents[1]
 CORE = R / "drivers/AppleAgxWddm/core"
 KM = R / "drivers/AppleAgxWddm/km"
-DISP = R / "drivers/AppleDisplay"
+DISP = R / "common/display"
 FILES = {"AppleAgxWddm.c": KM / "AppleAgxWddm.c", "AppleAgxWddm.h": KM / "AppleAgxWddm.h",
          "AppleAgxWddmUnifiedGpu.c": KM / "AppleAgxWddmUnifiedGpu.c",
          "AppleAgxWddmUnified.c": KM / "AppleAgxWddmUnified.c",

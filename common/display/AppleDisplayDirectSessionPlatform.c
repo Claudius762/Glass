@@ -4,7 +4,7 @@
 #include "AppleDisplayDirectScanoutCore.h"
 #include "AppleDisplayCursorCore.h"
 #include "AppleDisplayModeCore.h"
-#include "../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 #include "AppleDisplayDirectPlatform.h"
 #include "../../include/AppleSocSleepGate.h"
 

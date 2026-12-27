@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: MIT */
 #include "AppleDisplayDirectCore.h"
 
-#include "../AppleDart/AppleDartCore.h"
-#include "../AppleDart/AppleDartInheritedLookupCore.h"
-#include "../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../drivers/AppleDart/AppleDartCore.h"
+#include "../../drivers/AppleDart/AppleDartInheritedLookupCore.h"
+#include "../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 
 #include <string.h>
 

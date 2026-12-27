@@ -418,7 +418,7 @@ def option_a(tree, d, out):
     (out / 'gen-option-a.c').write_text('\n'.join(gen) + '\n')
     uat = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'
     bo = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-bo-backing-core'
-    disp = tree / 'drivers/AppleDisplay'
+    disp = tree / 'common/display'
     srcs = [out / 'gen-option-a.c', d / 'core/agxw_backing_pool.c', d / 'core/agxw_profile.c',
             d / 'core/agxw_contract.c', d / 'core/agxw_vm.c', bo / 'agx_bo_backing.c', uat / 'agx_uat.c']
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',

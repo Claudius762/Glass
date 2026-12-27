@@ -38,7 +38,7 @@ def main():
     (o / 'cases').mkdir()
     c = R / 'drivers/AppleAgxWddm/core'
     k = R / 'drivers/AppleAgxWddm/km'
-    d = R / 'drivers/AppleDisplay'
+    d = R / 'common/display'
     inputs = [H / 'full-start-e2e.c', H / 'full-start-run.py', H / 'decode-admission-v2.py', H / 'FULL-NO-PRODUCER-FAILURES.md',
               k / 'AppleAgxWddm.c', k / 'AppleAgxWddm.h', k / 'AppleAgxWddmUnifiedGpu.c', k / 'AppleAgxWddmUnified.c',
               k / 'AppleAgxWddmUnifiedRender.c', k / 'AppleAgxWddmDisplay.c', k / 'AppleAgxWddmSubmit.c',

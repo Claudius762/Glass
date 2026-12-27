@@ -623,18 +623,18 @@ build_and_run agxw-recovery \
 
 build_and_run agxw-resources \
     -I "$root/legacy-cores/agx-resource-core" \
-    -I "$root/../AppleDisplay" \
+    -I "$root/../../common/display" \
     "$root/core/agxw_resources.c" \
     "$root/legacy-cores/agx-resource-core/agx_resource.c" \
-    "$root/../AppleDisplay/AppleDisplayDcpResourceCore.c" \
+    "$root/../../common/display/AppleDisplayDcpResourceCore.c" \
     "$root/tests/AgxwResourcesTests.c"
 
 build_and_run agxw-j813-resources \
-    -I "$root/../AppleDisplay" \
+    -I "$root/../../common/display" \
     -I "$root/../AppleDart" \
     -I "$root/legacy-cores/agx-uat-core" \
     "$root/core/agxw_unified_resources.c" \
-    "$root/../AppleDisplay/AppleDisplayDirectCore.c" \
+    "$root/../../common/display/AppleDisplayDirectCore.c" \
     "$root/../AppleDart/AppleDartCore.c" \
     "$root/../AppleDart/AppleDartT8110HandoffMmioCore.c" \
     "$root/tests/AgxwUnifiedResourcesTests.c"
@@ -926,19 +926,19 @@ if command -v clang >/dev/null 2>&1; then
     sanitize_and_run agxw-resources \
         -I "$root/core" \
         -I "$root/legacy-cores/agx-resource-core" \
-        -I "$root/../AppleDisplay" \
+        -I "$root/../../common/display" \
         "$root/core/agxw_resources.c" \
         "$root/legacy-cores/agx-resource-core/agx_resource.c" \
-        "$root/../AppleDisplay/AppleDisplayDcpResourceCore.c" \
+        "$root/../../common/display/AppleDisplayDcpResourceCore.c" \
         "$root/tests/AgxwResourcesTests.c"
 
     sanitize_and_run agxw-j813-resources \
         -I "$root/core" \
-        -I "$root/../AppleDisplay" \
+        -I "$root/../../common/display" \
         -I "$root/../AppleDart" \
         -I "$root/legacy-cores/agx-uat-core" \
         "$root/core/agxw_unified_resources.c" \
-        "$root/../AppleDisplay/AppleDisplayDirectCore.c" \
+        "$root/../../common/display/AppleDisplayDirectCore.c" \
         "$root/../AppleDart/AppleDartCore.c" \
         "$root/../AppleDart/AppleDartT8110HandoffMmioCore.c" \
         "$root/tests/AgxwUnifiedResourcesTests.c"

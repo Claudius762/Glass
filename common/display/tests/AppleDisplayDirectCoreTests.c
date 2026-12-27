@@ -2,8 +2,8 @@
 /* Replay of the J813 read-only DCP probe against a scripted register file
  * and synthetic T8110 page tables. Cases follow DIRECT-PROBE-FAILURE-MODEL.md. */
 #include "../AppleDisplayDirectCore.h"
-#include "../../AppleDart/AppleDartCore.h"
-#include "../../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../../drivers/AppleDart/AppleDartCore.h"
+#include "../../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 
 #include <stdio.h>
 #include <stdlib.h>

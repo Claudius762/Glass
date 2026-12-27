@@ -10,7 +10,6 @@ KMDF_INTEGRITY_CHECK=1
 KMDF_EXTRA_INCLUDES=(
     "$project_dir/common/adt"
     "$project_dir/common/dcp"
-    "$project_dir/drivers/AppleDcp"
     "$project_dir/drivers/AppleRtkit"
     "$project_dir/common/sio"
 )

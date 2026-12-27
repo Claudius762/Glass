@@ -18,7 +18,7 @@ from run import function
 H = Path(__file__).resolve().parent
 R = H.parents[1]
 D = R / 'drivers/AppleAgxWddm'
-A = R / 'drivers/AppleDisplay'
+A = R / 'common/display'
 FUNCS = ['AgxwMemoryFallbackRecordsProvision', 'AgxwMemoryFallbackRecordsDestroy',
          'AgxwMemoryCopySourceIntoShadowLocked', 'AgxwMemoryCopyShadowBytesToSourcePageLocked',
          'AgxwStandardNativeReadyLocked', 'AgxwStandardNativeCopyLocked', 'AgxwPrimaryWriteAllocationValid',

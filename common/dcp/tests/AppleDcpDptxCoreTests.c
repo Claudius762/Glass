@@ -64,7 +64,7 @@ static void test_constants(void)
 
 static void test_target(void)
 {
-    /* drivers/AppleDcp/README.md SS5.4 worked vector. */
+    /* common/dcp/README.md SS5.4 worked vector. */
     uint32_t t = asi_dcpdptx_target(0, 5, 1, true);
     check(t == 0x8150u, "target worked vector core=0 dfp=5 die=1 connected -> 0x8150");
 
@@ -139,7 +139,7 @@ static void test_typed_replies(void)
 {
     uint8_t out[32];
 
-    /* drivers/AppleDcp/README.md SS5.4: "apcall reply for GET_MAX_LINK_RATE:
+    /* common/dcp/README.md SS5.4: "apcall reply for GET_MAX_LINK_RATE:
      * 32 bytes, retcode@0 = 0, link_rate@16 = 0x1E (HBR3)". */
     check(asi_dcpdptx_apcall_link_rate_pack(0, ASI_DCPDPTX_LINK_RATE_HBR3, out) == 32,
           "link_rate_pack returns 32");
@@ -294,7 +294,7 @@ static void test_notify_ack_pack(void)
 
 static void test_svc_call_pack(void)
 {
-    /* drivers/AppleDcp/README.md SS5.4 worked vector:
+    /* common/dcp/README.md SS5.4 worked vector:
      * ntasi_epic_svc_call_pack(group=8, command=8, data_len=20+12) -> header
      * bytes 00 00 | 08 00 | 08 00 00 00 | 20 00 00 00 | 78 63 70 69 | 00*48.
      * Reproduced with no real payload bytes (data=NULL, data_len=0) and

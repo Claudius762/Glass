@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "../AppleDcp/AppleDcpIomfbCore.h"
+#include "../dcp/AppleDcpIomfbCore.h"
 
 /* Healthy J316s/J414s A412 spin-pumped modeset completes in ~140-200 ms.
  * Bound the APC_LEVEL spin budget to 2.0 s so a stalled DCP fails fast into

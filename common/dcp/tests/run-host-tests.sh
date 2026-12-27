@@ -32,9 +32,9 @@ build_and_run_dcpep_runtime() {
         "$@" \
         "$root/AppleDcpDcpepCore.c" "$root/AppleDcpDcpepRuntimeCore.c" \
         "$root/AppleDcpIomfbCore.c" \
-        "$root/../AppleRtkit/AppleAscCore.c" \
-        "$root/../AppleRtkit/AppleRtkitCore.c" \
-        "$root/../AppleRtkit/AppleRtkitRuntimeCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleAscCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleRtkitCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleRtkitRuntimeCore.c" \
         "$root/tests/AppleDcpDcpepRuntimeCoreTests.c" \
         -o "$out/$name"
     "$out/$name"
@@ -60,7 +60,7 @@ build_and_run_iboot_runtime() {
         "$@" \
         "$root/AppleDcpIbootCore.c" \
         "$root/AppleDcpIbootRuntimeCore.c" \
-        "$root/../AppleRtkit/AppleAfkCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleAfkCore.c" \
         "$root/tests/AppleDcpIbootRuntimeCoreTests.c" \
         -o "$out/$name"
     "$out/$name"
@@ -73,13 +73,13 @@ build_and_run_transport_lifetime() {
 
     "$compiler" -std=c11 -Wall -Wextra -Wpedantic -Wconversion -Werror \
         "$@" \
-        "$root/../AppleDart/AppleDartCore.c" \
-        "$root/../AppleDart/AppleDartHandoffCore.c" \
-        "$root/../AppleRtkit/AppleAscCore.c" \
-        "$root/../AppleRtkit/AppleRtkitCore.c" \
-        "$root/../AppleRtkit/AppleRtkitRuntimeCore.c" \
-        "$root/../AppleRtkit/AppleAfkCore.c" \
-        "$root/../AppleRtkit/AppleAfkRuntimeCore.c" \
+        "$root/../../drivers/AppleDart/AppleDartCore.c" \
+        "$root/../../drivers/AppleDart/AppleDartHandoffCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleAscCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleRtkitCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleRtkitRuntimeCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleAfkCore.c" \
+        "$root/../../drivers/AppleRtkit/AppleAfkRuntimeCore.c" \
         "$root/AppleDcpRtkitTransportCore.c" \
         "$root/AppleDcpAfkTransportCore.c" \
         "$root/tests/AppleDcpTransportLifetimeTests.c" \

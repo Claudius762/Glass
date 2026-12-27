@@ -16,7 +16,7 @@ if not __debug__:
 
 R = pathlib.Path(__file__).resolve().parents[2]
 H = pathlib.Path(__file__).resolve().parent
-D = R / 'drivers/AppleDisplay'
+D = R / 'common/display'
 CORE = R / 'drivers/AppleAgxWddm/core'
 # Public fixture from the J813 BasicDisplay monitor on boot 74.
 EDID_B64 = ('AP///////wAGEBQUAAAAAAAhAQSVHhR4Au6Ro1RMmSYPUFQAAAABAQEBAQEBAQEBAQEBAQEBcWgAUKCAGGAYIDYALsQQAAAeAAAA/ABB'
@@ -132,7 +132,7 @@ def preprocess(o, name, src_file):
            '/DAPPLE_DISPLAY_DIRECT_SESSION=1', '/DAPPLE_DISPLAY_DIRECT_BURST=0',
            '/I', str(shim), '/I', str(wi / 'km/crt'), '/I', str(wi / 'km'), '/I', str(wi / 'shared'),
            '/I', str(si / 'shared'), '/I', str(si / 'ucrt'), '/I', str(D),
-           '/I', str(R / 'drivers/AppleDcp'), '/I', str(R / 'drivers/AppleDart'), '/I', str(R / 'drivers/AppleRtkit'),
+           '/I', str(R / 'common/dcp'), '/I', str(R / 'drivers/AppleDart'), '/I', str(R / 'drivers/AppleRtkit'),
            '/I', str(R / 'drivers/AppleAgxWddm/km'), '/I', str(R / 'drivers/AppleAgxWddm/core')]
     cmd += ['--', str(src_file)]
     p = subprocess.run(cmd, capture_output=True)
@@ -189,16 +189,17 @@ def main():
             pred_sites == sorted(PREDICATE_SITES),
         'AppleDisplayFillSignalInfo(Device, ...) is called directly only at the expected sites':
             direct == sorted(want_direct),
-        'the unified AppleAgxWddm build defines APPLE_DISPLAY_DIRECT_SESSION and compiles drivers/AppleDisplay sources '
-        '(without APPLE_DISPLAY_EMBEDDED_LIBRARY scaffolding)':
+        'the unified AppleAgxWddm build defines APPLE_DISPLAY_DIRECT_SESSION and compiles common/display sources '
+        '(without retired drivers/AppleDisplay paths or APPLE_DISPLAY_EMBEDDED_LIBRARY scaffolding)':
             '/DAPPLE_DISPLAY_DIRECT_SESSION=1' in agxw_build and '/DAPPLE_DISPLAY_DIRECT_BURST=0' in agxw_build and
-            '"$project_dir/drivers/AppleDisplay/AppleDisplay.c"' in agxw_build and
-            '"$project_dir/drivers/AppleDisplay/AppleDisplayModeCore.c"' in agxw_build and
-            '"$project_dir/drivers/AppleDisplay/AppleDisplayEdidCore.c"' in agxw_build and
-            '"$project_dir/drivers/AppleDisplay/AppleDisplayDirectDmmCore.c"' in agxw_build and
+            '"$project_dir/common/display/AppleDisplay.c"' in agxw_build and
+            '"$project_dir/common/display/AppleDisplayModeCore.c"' in agxw_build and
+            '"$project_dir/common/display/AppleDisplayEdidCore.c"' in agxw_build and
+            '"$project_dir/common/display/AppleDisplayDirectDmmCore.c"' in agxw_build and
+            'drivers/AppleDisplay' not in agxw_build and
             'APPLE_DISPLAY_EMBEDDED_LIBRARY' not in agxw_build,
         'the retired standalone AppleDisplay KMDOD build-macos.sh is absent':
-            not (D / 'build-macos.sh').exists(),
+            not (D / 'build-macos.sh').exists() and not (R / 'drivers/AppleDisplay/build-macos.sh').exists(),
         'start: select the J813 raster for a 2560x1664 owner':
             'if (OwnerBoard->panel_width == 2560u && OwnerBoard->panel_height == 1664u) { '
             'TimingRc = asi_disp_timing_j813_fixed( RefreshHz, &Device->NativeTiming);' in start,
@@ -224,7 +225,7 @@ def main():
                                               ' '.join(t[m.start():t.index('\n', m.start())].split()),
                                               enclosing(t, m.start())))
     checks['cadence inputs: the only writers are a zero clear and AppleDisplayStartDevice (no other file, no fill)'] = (
-        len(writers) == 4 and all(w.startswith('drivers/AppleDisplay/AppleDisplay.c:') for w in writers) and
+        len(writers) == 4 and all(w.startswith('common/display/AppleDisplay.c:') for w in writers) and
         sum(1 for w in writers if '= 0;' in w) == 2 and
         sum(1 for w in writers if w.endswith('[AppleDisplayStartDevice]') and '= 0;' not in w) == 2)
     checks['cadence inputs: non-ProMotion owners use the selected refresh and period'] = (
@@ -301,7 +302,7 @@ def main():
 
     assert all(pin(pathlib.Path(p)) == v for p, v in before.items()), 'an input changed during the run'
     commit = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=R, capture_output=True, text=True).stdout.strip()
-    dirty = bool(subprocess.run(['git', 'status', '--porcelain', '--', 'drivers', 'integration'],
+    dirty = bool(subprocess.run(['git', 'status', '--porcelain', '--', 'drivers', 'common/display', 'integration'],
                                 cwd=R, capture_output=True, text=True).stdout.strip()) if commit else None
     result = {
         'result': 'PASS', 'workflow': 'integration/j813-unified-display/vidpn-shape-run.py',

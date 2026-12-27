@@ -19,7 +19,7 @@
 #include "../AppleDisplayModeCore.h"
 #include "../AppleDisplayDirectSessionCore.h"
 #include "../AppleDisplayDirectScanoutCore.h"
-#include "../../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 
 #include <stdarg.h>
 #include <stdio.h>

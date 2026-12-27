@@ -7,7 +7,7 @@
  * prints Linux e50ba38's writes for the same ranges in the same format and
  * compares the two texts.
  */
-#include "../../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 
 #include <inttypes.h>
 #include <stdio.h>

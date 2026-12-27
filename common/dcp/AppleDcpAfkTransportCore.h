@@ -2,8 +2,8 @@
 #ifndef ASI_APPLE_DCP_AFK_TRANSPORT_CORE_H
 #define ASI_APPLE_DCP_AFK_TRANSPORT_CORE_H
 
-#include "../AppleDart/AppleDartHandoffCore.h"
-#include "../AppleRtkit/AppleAfkRuntimeCore.h"
+#include "../../drivers/AppleDart/AppleDartHandoffCore.h"
+#include "../../drivers/AppleRtkit/AppleAfkRuntimeCore.h"
 
 enum asi_dcp_afk_transport_status {
     ASI_DCP_AFK_TRANSPORT_OK = 0,

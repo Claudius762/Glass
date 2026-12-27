@@ -31,13 +31,13 @@
  */
 
 #include "AppleDisplayDirectCore.h"
-#include "../AppleDcp/AppleDcpAfkTransportCore.h"
-#include "../AppleDcp/AppleDcpDcpepRuntimeCore.h"
-#include "../AppleDcp/AppleDcpIomfbV26ClientCore.h"
-#include "../AppleDcp/AppleDcpIomfbV26Core.h"
-#include "../AppleDcp/AppleDcpIomfbV27Core.h"
-#include "../AppleDcp/AppleDcpSystemV26Core.h"
-#include "../AppleDcp/AppleDcpRtkitTransportCore.h"
+#include "../dcp/AppleDcpAfkTransportCore.h"
+#include "../dcp/AppleDcpDcpepRuntimeCore.h"
+#include "../dcp/AppleDcpIomfbV26ClientCore.h"
+#include "../dcp/AppleDcpIomfbV26Core.h"
+#include "../dcp/AppleDcpIomfbV27Core.h"
+#include "../dcp/AppleDcpSystemV26Core.h"
+#include "../dcp/AppleDcpRtkitTransportCore.h"
 
 #include <stddef.h>
 #include <stdint.h>

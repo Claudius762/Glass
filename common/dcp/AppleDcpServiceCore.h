@@ -2,7 +2,7 @@
 #ifndef ASI_APPLE_DCP_SERVICE_CORE_H
 #define ASI_APPLE_DCP_SERVICE_CORE_H
 
-#include "../AppleRtkit/AppleAfkCore.h"
+#include "../../drivers/AppleRtkit/AppleAfkCore.h"
 
 #define ASI_DCP_EPIC_SUBTYPE_ANNOUNCE 0x30u
 #define ASI_DCP_SERVICE_NAME_SIZE 33u

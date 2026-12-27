@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "AppleDisplayDirectSessionCore.h"
 #include "AppleDisplayModeCore.h"
-#include "../AppleDart/AppleDartT8110HandoffMmioCore.h"
+#include "../../drivers/AppleDart/AppleDartT8110HandoffMmioCore.h"
 
 #include <string.h>
 

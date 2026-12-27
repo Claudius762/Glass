@@ -108,7 +108,7 @@ VERIFY = {
 TEST = {
     "bcm-wireless": "test-apple-bcm-wireless-core.sh",
     "dcp": "test-apple-dcp-cores.sh",
-    "display": "../../../drivers/AppleDisplay/tests/run-host-tests.sh",
+    "display": "../../../common/display/tests/run-host-tests.sh",
     "centauri-wireless": "../../../tests/e2e/centauri-build.py",
     "centauri-platform": "../../../tests/e2e/centauri-platform.py",
     "i2c": "../../../common/i2c/tests/run-host-tests.sh",

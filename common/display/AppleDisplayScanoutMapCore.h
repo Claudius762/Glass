@@ -2,7 +2,7 @@
 #ifndef ASI_APPLE_DISPLAY_SCANOUT_MAP_CORE_H
 #define ASI_APPLE_DISPLAY_SCANOUT_MAP_CORE_H
 
-#include "../AppleDart/AppleDartHandoffCore.h"
+#include "../../drivers/AppleDart/AppleDartHandoffCore.h"
 
 enum asi_disp_scanout_map_status {
     ASI_DISP_SCANOUT_MAP_OK = 0,

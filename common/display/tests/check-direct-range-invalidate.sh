@@ -39,7 +39,7 @@ if [ "${1:-}" = --tree ]; then
     shift 2
 fi
 if [ -n "$tree_arg" ]; then
-    root=$(CDPATH= cd -- "$tree_arg/drivers/AppleDisplay" && pwd)
+    root=$(CDPATH= cd -- "$tree_arg/common/display" && pwd)
 else
     root=$harness
 fi
@@ -192,10 +192,11 @@ mut_core no_barrier 's/        io->barrier(io->context) != 0 ||$/        0 ||/'
 # Mutants of the session: the replay's own checks must catch them.
 mut_session() { # name sed-expression
     m=$out/mut-$1-tree
-    rm -rf "$m"; mkdir -p "$m/drivers"
-    for d in AppleDisplay AppleDart AppleDcp AppleRtkit; do cp -R "$tree/drivers/$d" "$m/drivers/$d"; done
-    sed -i '' "$2" "$m/drivers/AppleDisplay/AppleDisplayDirectSessionCore.c"
-    cmp -s "$m/drivers/AppleDisplay/AppleDisplayDirectSessionCore.c" \
+    rm -rf "$m"; mkdir -p "$m/common" "$m/drivers"
+    for d in display dcp; do cp -R "$tree/common/$d" "$m/common/$d"; done
+    for d in AppleDart AppleRtkit; do cp -R "$tree/drivers/$d" "$m/drivers/$d"; done
+    sed -i '' "$2" "$m/common/display/AppleDisplayDirectSessionCore.c"
+    cmp -s "$m/common/display/AppleDisplayDirectSessionCore.c" \
         "$root/AppleDisplayDirectSessionCore.c" && fail "session mutant $1 did not change the source"
     # The harness suite on the mutant tree: its tools are this checkout's, so a
     # missing tool cannot pass for a kill.
@@ -230,15 +231,12 @@ sed 's/        Subject.ImpersonationLevel < SecurityImpersonation)/        0)/' 
     "$root/AppleDisplayDirectSessionPlatform.c" >"$out/mut-no-impersonation.c"
 if static_admin "$out/mut-no-impersonation.c"; then fail "mutant no_impersonation_level survived"; fi
 results="$results\"mutant_no_impersonation_level_static\": \"killed\","
-grep -q 'PrivateDriverDataSize == ASI_DIRECT_BURST_IO_SIZE' "$root/AppleDisplay.c" &&
-    grep -q '\*(UNALIGNED ULONG \*)Io == ASI_DIRECT_BURST_MAGIC' "$root/AppleDisplay.c" ||
-    fail "escape gate missing"
 
-# 5. The driver as the tree builds it.
+# 5. The driver as the tree builds it (AppleAgxWddm embeds common/display).
 ASI_ASAHI_WORKSPACE=${ASI_ASAHI_WORKSPACE:?set ASI_ASAHI_WORKSPACE} \
-    OUT_DIR="$out/build" zsh "$root/build-macos.sh" >"$out/build.log" 2>&1 ||
+    OUT_DIR="$out/build" zsh "$tree/drivers/AppleAgxWddm/build-macos.sh" >"$out/build.log" 2>&1 ||
     { tail -20 "$out/build.log" >&2; fail "driver build"; }
-sys=$out/build/AppleDisplay.sys
+sys=$out/build/AppleAgxWddm.sys
 LC_ALL=C grep -c -a 'HVLOG' "$sys" >/dev/null && fail ".sys contains HVLOG"
 python3 -I -c '
 import sys
