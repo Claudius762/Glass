@@ -361,7 +361,8 @@ def lost(tree, d, out):
     gen += ['#define BOOT2_LOST_CASES', '#include "fence-cases-boot2.c"']
     (out / 'gen-lost.c').write_text('\n'.join(gen) + '\n')
     core, cores = d / 'core', tree / 'drivers/AppleAgxWddm/legacy-cores'
-    srcs = [out / 'gen-lost.c', core / 'agxw_agx3_boot.c', core / 'agxw_agx3_graph.c', core / 'agxw_kernel_uat.c',
+    srcs = [out / 'gen-lost.c', core / 'agxw_boot_common.c', core / 'agxw_rtkit_common.c',
+            core / 'agxw_agx3_boot.c', core / 'agxw_agx3_graph.c', core / 'agxw_kernel_uat.c',
             core / 'agxw_vm.c', core / 'agxw_profile.c', core / 'agxw_contract.c',
             cores / 'agx-uat-core/agx_uat.c']
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
@@ -570,7 +571,8 @@ def main():
     (out / 'run-display-removal.log').write_text(dr.stdout + dr.stderr)
     # The fourth program: the GPU off (core/agxw_agx3_boot.c, compiled unchanged with its real dependencies)
     # against a stand-in register file that traps every access once the off is confirmed.
-    gsrcs = [HERE / 'gpu-off-cases.c', d / 'core/agxw_agx3_boot.c', d / 'core/agxw_agx3_graph.c',
+    gsrcs = [HERE / 'gpu-off-cases.c', d / 'core/agxw_boot_common.c', d / 'core/agxw_rtkit_common.c',
+             d / 'core/agxw_agx3_boot.c', d / 'core/agxw_agx3_graph.c',
              d / 'core/agxw_kernel_uat.c', uat / 'agx_uat.c']
     gcmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
             '-Wno-unused-parameter', '-Wno-missing-braces', '-fsanitize=address,undefined',

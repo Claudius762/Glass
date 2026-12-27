@@ -791,6 +791,9 @@ build_and_run agxw-tdr-policy \
 build_and_run agxw-g17-pipeline \
     -I "$root/legacy-cores/agx-uat-core" \
     -I "$root/legacy-cores/kmd-uapi-core" \
+    "$root/core/agxw_boot_common.c" \
+    "$root/core/agxw_rtkit_common.c" \
+    "$root/core/agxw_job_common.c" \
     "$root/core/agxw_agx3_job.c" \
     "$root/core/agxw_g15_job.c" \
     "$root/core/agxw_g15_boot.c" \
@@ -814,6 +817,8 @@ build_and_run agxw-g17-pipeline \
 
 build_and_run agxw-agx3-boot-regionc \
     -I "$root/legacy-cores/agx-uat-core" \
+    "$root/core/agxw_boot_common.c" \
+    "$root/core/agxw_rtkit_common.c" \
     "$root/core/agxw_agx3_boot.c" \
     "$root/core/agxw_agx3_graph.c" \
     "$root/core/agxw_g15_boot.c" \
@@ -1099,6 +1104,9 @@ if command -v clang >/dev/null 2>&1; then
         -I "$root/core" \
         -I "$root/legacy-cores/agx-uat-core" \
         -I "$root/legacy-cores/kmd-uapi-core" \
+        "$root/core/agxw_boot_common.c" \
+        "$root/core/agxw_rtkit_common.c" \
+        "$root/core/agxw_job_common.c" \
         "$root/core/agxw_agx3_job.c" \
         "$root/core/agxw_g15_job.c" \
         "$root/core/agxw_g15_boot.c" \
@@ -1123,6 +1131,8 @@ if command -v clang >/dev/null 2>&1; then
     sanitize_and_run agxw-agx3-boot-regionc \
         -I "$root/core" \
         -I "$root/legacy-cores/agx-uat-core" \
+        "$root/core/agxw_boot_common.c" \
+        "$root/core/agxw_rtkit_common.c" \
         "$root/core/agxw_agx3_boot.c" \
         "$root/core/agxw_agx3_graph.c" \
         "$root/core/agxw_g15_boot.c" \
