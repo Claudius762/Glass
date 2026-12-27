@@ -99,7 +99,7 @@ static const GUID kIID_IMFMediaSource = {
 };
 
 /* Exact mirror of NTASI_ISP_TELEMETRY from AppleIsp.h */
-typedef struct _ISP_TELEMETRY_V2 {
+typedef struct _ISP_TELEMETRY_V3 {
     ULONG Version;
     ULONG Size;
     ULONG Phase;
@@ -140,7 +140,9 @@ typedef struct _ISP_TELEMETRY_V2 {
     ULONG CalibrationLoaded;
     ULONG PollTimerActive;
     ULONG ServiceTicks;
-} ISP_TELEMETRY_V2;
+    ULONG StreamsLost;      /* from version 3 on */
+    ULONG StreamsRestarted;
+} ISP_TELEMETRY_V3;
 
 /* ----------------------------------------------------- Minimal Output Helpers */
 
@@ -284,7 +286,7 @@ static int install_root_pdo(const wchar_t *infPath)
 
 /* ----------------------------------------------------- KS Telemetry Reader */
 
-static void print_telemetry(const ISP_TELEMETRY_V2 *t)
+static void print_telemetry(const ISP_TELEMETRY_V3 *t)
 {
     static const char *const kPhases[18] = {
         "unstarted", "resources-mapped", "dart-adopted", "firmware-mapping-verified",
@@ -320,6 +322,10 @@ static void print_telemetry(const ISP_TELEMETRY_V2 *t)
     out_str(" short="); out_u64(t->ShortKsBuffers);
     out_str(" starved="); out_u64(t->ClientStarved);
     out_str(" ticks="); out_u64(t->ServiceTicks);
+    if (t->Version >= 3u) {
+        out_str(" lost="); out_u64(t->StreamsLost);
+        out_str(" restarted="); out_u64(t->StreamsRestarted);
+    }
     out_str("\r\n");
 
     out_str("  LUMA: valid="); out_u64(t->LumaValid);
@@ -373,11 +379,12 @@ static int query_isp_telemetry(int dump_log)
         prop.Set = kPropSetTelemetry;
         prop.Id = 0u;
         prop.Flags = ISP_KSPROPERTY_TYPE_GET;
-        ISP_TELEMETRY_V2 tel;
+        ISP_TELEMETRY_V3 tel;
         mem_zero(&tel, sizeof(tel));
         DWORD br = 0;
         if (DeviceIoControl(h, ISP_IOCTL_KS_PROPERTY, &prop, sizeof(prop),
-                            &tel, sizeof(tel), &br, NULL) && br >= sizeof(tel)) {
+                            &tel, sizeof(tel), &br, NULL) &&
+            br >= (DWORD)((uint8_t *)&tel.StreamsLost - (uint8_t *)&tel)) {
             found = 1;
             print_telemetry(&tel);
 

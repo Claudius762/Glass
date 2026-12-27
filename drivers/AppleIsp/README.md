@@ -110,6 +110,21 @@ Interrupt 569 is connected but has never been observed to fire on this machine,
 so a 4 ms poll is what actually drains `BUF_T2H`; `PollTimerActive` in telemetry
 says which one is doing the work.
 
+### When the firmware stops
+
+Firmware that dies under a stream says nothing: the pictures just stop. The
+service thread notices when none has come for 2 s (5 s for the first one)
+although the firmware has its buffers, loads the firmware again and starts the
+stream again, while the program keeps its pin. It sees a gap of about 3 s. A
+program that does not read, or a machine that slept, is not a loss. After three
+restarts the driver gives up, until pictures have come for a minute or the
+camera is opened again; from the second restart on it leaves the neural noise
+reduction out. `isp-capture` prints `lost=` and `restarted=`, and the log has
+`STREAM_LOST` and `STREAM_GAVE_UP`.
+
+`tests/stream-loss` runs the frame loop, the pin states and the restart as they
+are against a model of the firmware, with many orders of events.
+
 ## Required safety contract
 
 `CISP_CMD_CH_CAMERA_CONFIG_SELECT` must remain `0` for the current IMX558
