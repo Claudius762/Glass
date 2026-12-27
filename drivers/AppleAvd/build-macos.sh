@@ -9,10 +9,10 @@ KMDF_INTEGRITY_CHECK=1
 KMDF_SIGN=1
 KMDF_SIGN_NAME="Aurora AppleAvd Driver"
 KMDF_EXTRA_REQUIRED=("$wdk_lib/wdmsec.lib")
-KMDF_EXTRA_INCLUDES=("$project_dir/common/adt" "$driver/../ApplePmgr" "$driver/../AppleDart")
+KMDF_EXTRA_INCLUDES=("$project_dir/common/adt" "$project_dir/common/pmgr" "$driver/../AppleDart")
 KMDF_EXTRA_LIBS=("$wdk_lib/wdmsec.lib")
 
 aurora_kmdf_build_driver AppleAvd "$driver/AppleAvd.inx" \
-    "$driver/../ApplePmgr/ApplePmgrCore.c" \
+    "$project_dir/common/pmgr/ApplePmgrCore.c" \
     "$driver/../AppleDart/AppleDartCore.c" \
     "$driver/AppleAvd.c"

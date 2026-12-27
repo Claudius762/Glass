@@ -34,7 +34,7 @@ aurora_kmdf_build_driver AppleMcaAudio "$driver/AppleMcaAudio.inx" \
     "$driver/AppleMcaAcx.c" \
     "$driver/AppleMcaAcxRender.c" \
     "$driver/AppleMcaAudio.c" \
-    "$driver/../AppleI2c/AppleI2cCore.c" \
+    "$project_dir/common/i2c/AppleI2cCore.c" \
     "$driver/../AppleDart/AppleDartCore.c" \
     "$driver/../AppleDart/AppleDartRuntimeCore.c" \
     "$driver/../../common/acpi/agx_dsd.c"

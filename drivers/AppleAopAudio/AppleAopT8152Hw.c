@@ -540,7 +540,7 @@ static NTSTATUS T8152MboxSend(PNTASI_T8152_MBOX M, UCHAR Ep, ULONGLONG Msg0)
 }
 
 /* ======================================================================== */
-/*  PASEMI I2C1 & I2C3 Transport (using ../AppleI2c/AppleI2cCore.c)         */
+/*  PASEMI I2C1 & I2C3 Transport (using ../../common/i2c/AppleI2cCore.c)   */
 /* ======================================================================== */
 
 static VOID T8152I2cClear(PVOID Base)
