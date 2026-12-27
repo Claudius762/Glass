@@ -4,6 +4,7 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" aurora-uasp
+KMDF_OPT_FLAGS=(/O2)
 KMDF_MODEL=wdm
 KMDF_ENTRY=GsDriverEntry
 KMDF_EXTRA_REQUIRED=(
