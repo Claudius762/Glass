@@ -17,17 +17,7 @@
 #include "AppleTypeCDpT8142.h"
 #include "AppleTypeCT6050Phy.h"
 #include "../AppleUsb4/AppleUsb4Ioctl.h"
-#include "../AppleSmcGpio/AppleSmcGpioIoctl.h"
-
-/* Byte-identical to GUID_DEVINTERFACE_APPLE_SMC in ../AppleSmc/AppleSmcIoctl.h */
-static const GUID kTypecSmcInterfaceGuid = {
-    0x7f3ea6f2U, 0x96a4U, 0x4c0fU,
-    { 0xb6U, 0xa8U, 0x2aU, 0x8aU, 0x55U, 0xe0U, 0xbeU, 0x26U }
-};
-
-#ifndef IOCTL_GPIO_CONTROLLER_SPECIFIC_FUNCTION
-#define IOCTL_GPIO_CONTROLLER_SPECIFIC_FUNCTION 0x00480008u
-#endif
+#include "../../common/smc/AppleSmcClient.h"
 
 /* Apple GPIO pin register bits (matching Aura adt_gpio.h) */
 #define TYPEC_GPIO_PIN_DATA      (1u << 0)
@@ -2659,56 +2649,15 @@ static void UpdatePortSnapshot(PAPPLE_TYPEC_DEVICE_CONTEXT Ctx, PAPPLE_TYPEC_POR
 }
 
 static NTSTATUS TypecCallSmcDp2HdmiPower(UCHAR Action, BOOLEAN *OutHdmi5vWasOn) {
-    PWSTR links = NULL;
-    UNICODE_STRING name;
-    OBJECT_ATTRIBUTES attrs;
-    IO_STATUS_BLOCK iosb;
-    HANDLE handle = NULL;
-    APPLE_SMCGPIO_DIAG_IN in;
     APPLE_SMCGPIO_DIAG_OUT out;
+    uint8_t key[4] = { Action, 0u, 0u, 0u };
     NTSTATUS status;
 
     if (OutHdmi5vWasOn != NULL) {
         *OutHdmi5vWasOn = FALSE;
     }
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
-        return STATUS_INVALID_DEVICE_STATE;
-    }
-    status = IoGetDeviceInterfaces(&kTypecSmcInterfaceGuid, NULL, 0, &links);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-    if (links == NULL || links[0] == UNICODE_NULL) {
-        if (links != NULL) {
-            ExFreePool(links);
-        }
-        return STATUS_DEVICE_DOES_NOT_EXIST;
-    }
-    RtlInitUnicodeString(&name, links);
-    InitializeObjectAttributes(&attrs, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
-    RtlZeroMemory(&iosb, sizeof(iosb));
-    status = ZwCreateFile(&handle, FILE_READ_DATA | SYNCHRONIZE, &attrs, &iosb, NULL,
-                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                          FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
-    ExFreePool(links);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    RtlZeroMemory(&in, sizeof(in));
-    RtlZeroMemory(&out, sizeof(out));
-    in.Version  = APPLE_SMCGPIO_DIAG_VERSION;
-    in.Function = APPLE_SMCGPIO_DIAG_SET_DP2HDMI_POWER;
-    in.Key[0]   = Action;
-    RtlZeroMemory(&iosb, sizeof(iosb));
-    status = ZwDeviceIoControlFile(handle, NULL, NULL, NULL, &iosb,
-                                   IOCTL_GPIO_CONTROLLER_SPECIFIC_FUNCTION,
-                                   &in, sizeof(in), &out, sizeof(out));
-    if (status == STATUS_PENDING) {
-        status = STATUS_INVALID_DEVICE_STATE;
-    }
-    (VOID)ZwClose(handle);
-
+    status = AppleSmcClientOneShot(APPLE_SMCGPIO_DIAG_SET_DP2HDMI_POWER,
+                                   key, 0u, &out);
     if (NT_SUCCESS(status) && OutHdmi5vWasOn != NULL && out.Size >= 4u) {
         uint32_t wasOn = 0u;
         RtlCopyMemory(&wasOn, out.Data, sizeof(wasOn));
