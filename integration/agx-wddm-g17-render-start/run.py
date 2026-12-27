@@ -117,7 +117,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     core = ROOT / "drivers/AppleAgxWddm/core"
-    uat = ROOT / "drivers/AppleAgxGpu/cores/agx-uat-core"
+    uat = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
     cores = [core / n for n in ("agxw_agx3_boot.c", "agxw_agx3_graph.c", "agxw_kernel_uat.c",
                                 "agxw_paging.c", "agxw_profile.c", "agxw_contract.c",
                                 "agxw_vm.c", "agxw_memory.c")] + [uat / "agx_uat.c"]

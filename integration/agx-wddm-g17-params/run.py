@@ -23,8 +23,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 CORE = ROOT / "drivers/AppleAgxWddm/core"
-KMD = ROOT / "drivers/AppleAgxGpu/cores/kmd-uapi-core"
-UAT = ROOT / "drivers/AppleAgxGpu/cores/agx-uat-core"
+KMD = ROOT / "drivers/AppleAgxWddm/legacy-cores/kmd-uapi-core"
+UAT = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
 PARAMS_C = CORE / "agxw_agx3_params.c"
 CONTRACT_C = CORE / "agxw_contract.c"
 C_SOURCES = [PARAMS_C, CORE / "agxw_profile.c", CONTRACT_C]

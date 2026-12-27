@@ -85,10 +85,8 @@ sources=(
     "$driver/../AppleI2c/AppleI2cCore.c"
     "$driver/../AppleDart/AppleDartCore.c"
     "$driver/../AppleDart/AppleDartRuntimeCore.c"
-    # The tree's one ACPI _DSD package walker.  Compiled in rather than
-    # duplicated, following the AppleI2cCore/AppleDartCore precedent above;
-    # nothing in it is GPU-specific but that is where it was first written.
-    "$driver/../AppleAgxGpu/cores/agx-dsd-core/agx_dsd.c"
+    # The tree's one ACPI _DSD package walker (shared in common/acpi).
+    "$driver/../../common/acpi/agx_dsd.c"
 )
 objects=()
 for source in $sources; do

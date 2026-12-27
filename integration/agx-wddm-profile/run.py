@@ -41,7 +41,7 @@ def main():
         (wdk / "km/wdm.h").read_text().replace("&##_variable", "&_variable")
     )
     driver = ROOT / "drivers/AppleAgxWddm"
-    uat = ROOT / "drivers/AppleAgxGpu/cores/agx-uat-core"
+    uat = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
     cflags = [
         cc,
         "--target=aarch64-pc-windows-msvc",
@@ -76,10 +76,11 @@ def main():
         driver / "km",
     ]:
         cflags += ["/I" + str(p)]
-    for p in (ROOT / "drivers/AppleAgxGpu/cores").iterdir():
+    for p in (ROOT / "drivers/AppleAgxWddm/legacy-cores").iterdir():
         if p.is_dir():
             cflags += ["/I" + str(p)]
-    for p in ["AppleAgxGpu/src/portable", "AppleDart", "AppleDcp", "AppleDisplay", "AppleRtkit"]:
+    cflags += ["/I" + str(ROOT / "common/acpi")]
+    for p in ["AppleDart", "AppleDcp", "AppleDisplay", "AppleRtkit"]:
         cflags += ["/I" + str(ROOT / "drivers" / p)]
     cflags += [
         "/clang:-Wno-everything"

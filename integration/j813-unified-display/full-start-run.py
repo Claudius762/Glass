@@ -122,7 +122,7 @@ def main():
     before[str(cc)] = pin(cc)
     cmd = [str(cc), '-std=c17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
            '-Wno-unused-but-set-global', '-Wno-unused-variable', '-fsanitize=address,undefined',
-           '-g', '-I' + str(c), '-I' + str(o), '-I' + str(R / 'drivers/AppleAgxGpu/cores/agx-uat-core'),
+           '-g', '-I' + str(c), '-I' + str(o), '-I' + str(R / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'),
            '-I' + str(d), '-o', str(o / 'workflow'), str(H / 'full-start-e2e.c'), str(c / 'agxw_lifecycle.c'),
            *[str(p) for p in cores]]
     for name, argv in [('build', cmd), ('workflow', [str(o / 'workflow'), str(o / 'cases')])]:

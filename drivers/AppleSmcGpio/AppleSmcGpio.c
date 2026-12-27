@@ -5,7 +5,7 @@
 /* After AppleSmcGpio.h: acpiioct.h is written against ntddk.h's typedefs. */
 #include <acpiioct.h>
 
-#include "../AppleAgxGpu/cores/agx-dsd-core/agx_dsd.h"
+#include "../../common/acpi/agx_dsd.h"
 #include "../../include/AppleSocSleepGate.h"
 #include "../../common/adt/AppleAdtCore.h"
 
