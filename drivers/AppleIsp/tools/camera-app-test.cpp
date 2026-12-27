@@ -264,8 +264,8 @@ static void Format(IMFSourceReader *reader, const char *camera, DWORD index)
         free(p.bytes);
     }
     got = last > first ? (count - 1) * 1e7 / (double)(last - first) : 0;
-    /* In a dark room the camera takes its time for each picture: slower is a note, not an error. */
-    Check(got > fps * .3 && highest > lowest + 4, "%s %s %ux%u at %.0f: %.1f pictures a second%s, brightness %.0f (%u to %u)",
+    /* In a dark room the camera takes its time for each picture, 15 a second in every mode, the 60 ones too: a note, not an error. */
+    Check(got > (fps < 30 ? fps : 30) * .3 && highest > lowest + 4, "%s %s %ux%u at %.0f: %.1f pictures a second%s, brightness %.0f (%u to %u)",
           camera, name, w, h, fps, got, got < fps * .9 ? " (SLOW)" : "", sum / (double)samples, lowest, highest);
 }
 
