@@ -1613,7 +1613,7 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
         AppleIspAneFirmwareFailed(Device);
 
     if (Device->Telemetry.Phase >= (ULONG)NtasiIspPhaseCommandChannelLive &&
-        Device->Telemetry.CommandTimeouts == 0u &&
+        Device->Telemetry.CommandTimeouts == 0u && !s->FwDead &&
         Device->CommandBlock && s->Gpio && s->PmgrSubUp) {
         /* Guard #1: unset ISP's ANE endpoint while firmware is still alive. */
         AppleIspAneUnset(Device);

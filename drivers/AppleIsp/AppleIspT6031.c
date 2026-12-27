@@ -1253,7 +1253,7 @@ static VOID AppleIspT6031Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     APPLE_ISP_DIRECT_STATE *s = &Device->Direct;
 
     if (Device->Telemetry.Phase >= (ULONG)NtasiIspPhaseCommandChannelLive &&
-        Device->Telemetry.CommandTimeouts == 0u &&
+        Device->Telemetry.CommandTimeouts == 0u && !s->FwDead &&
         Device->CommandBlock && s->Gpio && s->PmgrSubUp) {
         size_t len = ntasi_isp_cmd_stop(Device->CommandBlock, (size_t)Device->Layout.cmd_space, 0u);
         if (len)

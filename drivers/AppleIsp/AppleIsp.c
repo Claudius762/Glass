@@ -1102,6 +1102,8 @@ static VOID AppleIspTeardownRuntime(_Inout_ PNTASI_ISP_DEVICE Device)
      * unmapped, or a thread reading a ring whose surface is gone.
      */
     AppleIspServiceStop(Device);
+    /* A program may be opening or closing the camera right now. */
+    (VOID)KeWaitForSingleObject(&Device->RestartLock, Executive, KernelMode, FALSE, NULL);
     /* Or the next thread finds it long over, before its bring-up is done. */
     Device->Direct.IdleSince = 0ULL;
     if (Device->IsT8152) {
@@ -1119,6 +1121,7 @@ static VOID AppleIspTeardownRuntime(_Inout_ PNTASI_ISP_DEVICE Device)
 
     Device->Streaming = FALSE;
     Device->CapturePin = NULL;
+    (VOID)KeReleaseMutex(&Device->RestartLock, FALSE);
 }
 
 /*
@@ -1474,6 +1477,77 @@ static NTSTATUS AppleIspPinPrepare(_Inout_ PNTASI_ISP_DEVICE Device,
     return STATUS_SUCCESS;
 }
 
+/*
+ * Start the channel of a direct backend: for a pin that enters RUN (`Fresh`),
+ * or again for the pin whose firmware died.  RestartLock is held, and the pin
+ * does not process.
+ */
+NTSTATUS AppleIspDirectPinRun(_Inout_ PNTASI_ISP_DEVICE Device,
+                              _In_ const KSDATAFORMAT *Format, _In_ BOOLEAN Fresh)
+{
+    const NTASI_ISP_DIRECT_BACKEND *b = Device->Backend;
+    size_t length;
+    NTSTATUS status;
+
+    if (Device->Direct.NeedColdRestart) {
+        status = AppleIspPinPrepare(Device, Format);
+        if (!NT_SUCCESS(status))
+            goto failed;
+    }
+
+    /* Pre-start BUF_H2T batch right before CH_START (also handles
+     * RUN -> PAUSE -> RUN resumes cleanly). */
+    status = AppleIspDirectStreamSubmit(Device, TRUE);
+    if (!NT_SUCCESS(status))
+        goto failed;
+    AppleIspAdvancePhase(Device, NtasiIspPhaseBuffersSubmitted);
+
+    /* The buffer list was in the command block until here. */
+    length = ntasi_isp_cmd_ch_start(Device->CommandBlock,
+                                    (size_t)Device->Layout.cmd_space, 0u);
+    if (length == 0u) {
+        AppleIspDirectStreamHalt(Device);
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (b->WdtKick != NULL) {
+        b->WdtKick(Device);
+        AppleIspPollStart(Device);
+    }
+    status = AppleIspDirectCommandSend(Device, (ULONG)length, 0u);
+    if (!NT_SUCCESS(status)) {
+        /* It does not answer: do not ask it for the buffers as well. */
+        Device->Direct.FwDead = Device->Direct.NeedColdRestart = TRUE;
+        AppleIspDirectStreamHalt(Device);
+        AppleIspAneStreamFailed(Device);
+        goto failed;
+    }
+    if (b->DeferFramesUntilStart) {
+        if (b->WdtKick != NULL)
+            b->WdtKick(Device);
+        status = AppleIspDirectStreamSubmit(Device, FALSE);
+        if (!NT_SUCCESS(status)) {
+            Device->Streaming = TRUE;
+            AppleIspDirectStreamHalt(Device);
+            AppleIspAneStreamFailed(Device);
+            goto failed;
+        }
+    }
+    AppleIspAneStreamStarted(Device);
+
+    ntasi_isp_watch_start(&Device->Direct.Watch, KeQueryInterruptTime(),
+                          Device->Telemetry.FramesRendered, Fresh);
+    Device->Streaming = TRUE;
+    AppleIspAdvancePhase(Device, NtasiIspPhaseStreaming);
+    AppleIspPollStart(Device);
+    AppleIspServiceSignal(Device);
+    return STATUS_SUCCESS;
+
+failed:
+    AppleIspRecordFailure(Device, status);
+    return status;
+}
+
 static NTSTATUS AppleIspPinSetDeviceState(_In_ PKSPIN Pin, _In_ KSSTATE ToState,
                                           _In_ KSSTATE FromState)
 {
@@ -1516,16 +1590,23 @@ static NTSTATUS AppleIspPinSetDeviceState(_In_ PKSPIN Pin, _In_ KSSTATE ToState,
         goto done;
     }
 
+    /* Without power there is nothing to start, and no memory to talk to it. */
+    if (ToState > KSSTATE_ACQUIRE && !device->RuntimeUp) {
+        status = STATUS_DEVICE_NOT_READY;
+        goto done;
+    }
+
     /*
      * Refuse anything above ACQUIRE unless the whole bring-up succeeded, and
      * say which step it stopped at rather than returning a generic failure.  A
      * camera application that gets "device not ready" here has a phase number
      * it can quote; one that gets a hang has nothing.
      *
-     * Not while the firmware is powered off for idleness: preparing the pin
-     * brings it up again, also after a bring-up that failed.
+     * Not while the firmware is powered off for idleness, or is to start again
+     * anyway: preparing the pin brings it up, also after a bring-up that failed.
      */
     if (ToState > KSSTATE_ACQUIRE && !device->Direct.IdleOff &&
+        !device->Direct.NeedColdRestart &&
         device->Telemetry.Phase < (ULONG)NtasiIspPhaseSensorIdentified) {
         NTASI_ISP_ERR("pin refused: bring-up reached phase %lu of %u (0x%08lx)",
                       device->Telemetry.Phase,
@@ -1570,12 +1651,9 @@ static NTSTATUS AppleIspPinSetDeviceState(_In_ PKSPIN Pin, _In_ KSSTATE ToState,
         PUCHAR block;
         size_t length;
 
-        if (device->Backend != NULL && device->Direct.NeedColdRestart) {
-            status = AppleIspPinPrepare(device, Pin->ConnectionFormat);
-            if (!NT_SUCCESS(status)) {
-                AppleIspRecordFailure(device, status);
-                break;
-            }
+        if (device->Backend != NULL) {
+            status = AppleIspDirectPinRun(device, Pin->ConnectionFormat, TRUE);
+            break;
         }
 
         block = device->CommandBlock;
@@ -1603,52 +1681,6 @@ static NTSTATUS AppleIspPinSetDeviceState(_In_ PKSPIN Pin, _In_ KSSTATE ToState,
                 AppleIspRecordFailure(device, status);
                 break;
             }
-        } else if (device->Backend != NULL) {
-            const NTASI_ISP_DIRECT_BACKEND *b = device->Backend;
-
-            /* Pre-start BUF_H2T batch right before CH_START (also handles
-             * RUN -> PAUSE -> RUN resumes cleanly). */
-            status = AppleIspDirectStreamSubmit(device, TRUE);
-            if (!NT_SUCCESS(status)) {
-                AppleIspRecordFailure(device, status);
-                break;
-            }
-            AppleIspAdvancePhase(device, NtasiIspPhaseBuffersSubmitted);
-
-            /* Refresh command block after BUF_H2T used it for the buffer list. */
-            block = device->CommandBlock;
-            length = ntasi_isp_cmd_ch_start(
-                block, (size_t)device->Layout.cmd_space, 0u);
-            if (length == 0u) {
-                AppleIspDirectStreamHalt(device);
-                status = STATUS_INVALID_PARAMETER;
-                break;
-            }
-
-            if (b->WdtKick != NULL) {
-                b->WdtKick(device);
-                AppleIspPollStart(device);
-            }
-            status = AppleIspDirectCommandSend(device, (ULONG)length, 0u);
-            if (!NT_SUCCESS(status)) {
-                AppleIspDirectStreamHalt(device);
-                AppleIspAneStreamFailed(device);
-                AppleIspRecordFailure(device, status);
-                break;
-            }
-            if (b->DeferFramesUntilStart) {
-                if (b->WdtKick != NULL)
-                    b->WdtKick(device);
-                status = AppleIspDirectStreamSubmit(device, FALSE);
-                if (!NT_SUCCESS(status)) {
-                    device->Streaming = TRUE;
-                    AppleIspDirectStreamHalt(device);
-                    AppleIspAneStreamFailed(device);
-                    AppleIspRecordFailure(device, status);
-                    break;
-                }
-            }
-            AppleIspAneStreamStarted(device);
         } else {
             status = AppleIspStreamSubmit(device);
             if (!NT_SUCCESS(status)) {
@@ -1701,10 +1733,12 @@ static NTSTATUS AppleIspPinSetDeviceState(_In_ PKSPIN Pin, _In_ KSSTATE ToState,
             device->CapturePin = NULL;
             (VOID)KeReleaseMutex(&device->CommandLock, FALSE);
         }
-        if (device->Backend != NULL && !device->Direct.IdleOff &&
+        /* Not at ACQUIRE, or the way to STOP would have to wait for it. */
+        if (device->Backend != NULL && ToState == KSSTATE_STOP &&
+            !device->Direct.IdleOff &&
             (device->Direct.NeedColdRestart ||
              device->Telemetry.CommandTimeouts > 0u ||
-             (ToState == KSSTATE_STOP && device->SharedSurfaceCount > 100u))) {
+             device->SharedSurfaceCount > 100u)) {
             queueBgRestart = TRUE;
         }
         break;

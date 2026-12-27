@@ -1027,16 +1027,19 @@ NTSTATUS AppleIspDirectCommandSend(_Inout_ PNTASI_ISP_DEVICE Device,
     ULONGLONG deadline100ns = start100ns + (ULONGLONG)NTASI_ISP_CISP_TIMEOUT_MS * 10000ULL;
     ULONG spins = 0;
     for (;;) {
+        /* Before the look: this thread may not have run for a long time. */
+        BOOLEAN late = KeQueryInterruptTime() >= deadline100ns;
+
         DirectReadMsg(Device, mut, slot, &rsp);
         if (DirectTxAcked(b, req.arg[0], rsp.arg[0])) {
             status = STATUS_SUCCESS;
             break;
         }
+        if (late)
+            break;
         AppleIspDirectServiceChannels(Device);
         if (b->WdtKick && Device->Direct.LastCispOpcode == NTASI_ISP_CMD_CH_START)
             b->WdtKick(Device);
-        if (KeQueryInterruptTime() >= deadline100ns)
-            break;
         if (spins < 10u) {
             KeStallExecutionProcessor(200u);
             spins++;
@@ -1261,16 +1264,19 @@ NTSTATUS AppleIspDirectStreamSubmit(_Inout_ PNTASI_ISP_DEVICE Device,
     ULONGLONG deadline100ns = KeQueryInterruptTime() + (ULONGLONG)NTASI_ISP_SUBMIT_TIMEOUT_MS * 10000ULL;
     ULONG spins = 0;
     for (;;) {
+        /* Before the look: this thread may not have run for a long time. */
+        BOOLEAN late = KeQueryInterruptTime() >= deadline100ns;
+
         DirectReadMsg(Device, mut, slot, &rsp);
         if (DirectTxAcked(b, req.arg[0], rsp.arg[0])) {
             status = STATUS_SUCCESS;
             break;
         }
+        if (late)
+            break;
         AppleIspDirectServiceChannels(Device);
         if (!PreStart && b->WdtKick)
             b->WdtKick(Device);
-        if (KeQueryInterruptTime() >= deadline100ns)
-            break;
         if (spins < 10u) {
             KeStallExecutionProcessor(200u);
             spins++;
@@ -1296,6 +1302,19 @@ NTSTATUS AppleIspDirectStreamSubmit(_Inout_ PNTASI_ISP_DEVICE Device,
     return status;
 }
 
+/*
+ * The service thread gives the free buffers of a running stream back.  Whoever
+ * stops the stream writes its commands into the block that holds the buffer
+ * list here, so Streaming only counts under CommandLock.
+ */
+VOID AppleIspDirectStreamRefill(_Inout_ PNTASI_ISP_DEVICE Device)
+{
+    (VOID)KeWaitForSingleObject(&Device->CommandLock, Executive, KernelMode, FALSE, NULL);
+    if (Device->Streaming)
+        (VOID)AppleIspDirectStreamSubmit(Device, FALSE);
+    (VOID)KeReleaseMutex(&Device->CommandLock, FALSE);
+}
+
 static ULONG DirectCountSubmittedLocked(_In_ PNTASI_ISP_DEVICE Device)
 {
     const NTASI_ISP_DIRECT_BACKEND *b = Device->Backend;
@@ -1319,8 +1338,12 @@ VOID AppleIspDirectStreamHalt(_Inout_ PNTASI_ISP_DEVICE Device)
 
     AppleIspPollStop(Device);
 
+    /* Waits for a refill; there is none after this. */
+    (VOID)KeWaitForSingleObject(&Device->CommandLock, Executive, KernelMode, FALSE, NULL);
     wasStreaming = Device->Streaming;
     Device->Streaming = FALSE;
+    (VOID)KeReleaseMutex(&Device->CommandLock, FALSE);
+    Device->Direct.StreamLost = FALSE;
     InterlockedExchange(&Device->ResubmitPending, 0);
 
     KeAcquireSpinLock(&Device->StateLock, &irql);
@@ -1330,17 +1353,25 @@ VOID AppleIspDirectStreamHalt(_Inout_ PNTASI_ISP_DEVICE Device)
     if (!wasStreaming && out == 0u)
         return;
 
-    if (Device->CommandBlock) {
+    if (Device->CommandBlock && !Device->Direct.FwDead) {
         size_t len;
         if (wasStreaming) {
             len = ntasi_isp_cmd_ch_stop(Device->CommandBlock, (size_t)Device->Layout.cmd_space, 0u);
             if (len && !NT_SUCCESS(AppleIspDirectCommandSend(Device, (ULONG)len, 0u)))
-                Device->Direct.NeedColdRestart = TRUE;
+                Device->Direct.FwDead = TRUE;
         }
 
-        len = ntasi_isp_cmd_ch_buffer_return(Device->CommandBlock, (size_t)Device->Layout.cmd_space, 0u);
-        if (len && !NT_SUCCESS(AppleIspDirectCommandSend(Device, (ULONG)len, 0u)))
-            Device->Direct.NeedColdRestart = TRUE;
+        if (!Device->Direct.FwDead) {
+            len = ntasi_isp_cmd_ch_buffer_return(Device->CommandBlock, (size_t)Device->Layout.cmd_space, 0u);
+            if (len && !NT_SUCCESS(AppleIspDirectCommandSend(Device, (ULONG)len, 0u)))
+                Device->Direct.FwDead = TRUE;
+        }
+    }
+
+    /* Nobody is left to hand the buffers back; the cold restart takes them. */
+    if (Device->Direct.FwDead) {
+        Device->Direct.NeedColdRestart = TRUE;
+        return;
     }
 
     for (ULONG w = 0; w < NTASI_ISP_STREAM_DRAIN_MS; ++w) {
@@ -1364,6 +1395,93 @@ VOID AppleIspDirectStreamHalt(_Inout_ PNTASI_ISP_DEVICE Device)
                   out, NTASI_ISP_STREAM_DRAIN_MS);
 }
 
+/* No picture for too long, although the firmware has every buffer. */
+static BOOLEAN DirectStreamSilent(_Inout_ PNTASI_ISP_DEVICE Device)
+{
+    KIRQL irql;
+    ULONG ready;
+
+    KeAcquireSpinLock(&Device->StateLock, &irql);
+    ready = Device->ReadyCount;
+    KeReleaseSpinLock(&Device->StateLock, irql);
+
+    return ntasi_isp_watch_look(&Device->Direct.Watch, KeQueryInterruptTime(),
+                                Device->Telemetry.FramesRendered, ready != 0u)
+               ? TRUE : FALSE;
+}
+
+/*
+ * The firmware is dead, or it could not be started again a moment ago.  The pin
+ * stays in RUN: the program sees a gap instead of a picture that stands still
+ * until it closes the camera.
+ */
+static VOID DirectStreamRestart(_Inout_ PNTASI_ISP_DEVICE Device)
+{
+    APPLE_ISP_DIRECT_STATE *s = &Device->Direct;
+    NTSTATUS st;
+
+    if (Device->Streaming) {
+        Device->Telemetry.StreamsLost++;
+        AppleIspDirectLogStr(s, "STREAM_LOST n=0x");
+        AppleIspDirectLogHex(s, Device->Telemetry.StreamsLost);
+        AppleIspDirectLogStr(s, " ren=0x");
+        AppleIspDirectLogHex(s, Device->Telemetry.FramesRendered);
+        AppleIspDirectLogStr(s, "\n");
+    }
+
+    /* The poll also kicks the watchdog of the ISP, which goes off now. */
+    AppleIspPollStop(Device);
+    Device->Streaming = FALSE;
+    InterlockedExchange(&Device->ResubmitPending, 0);
+    s->StreamLost = FALSE;
+    s->FwDead = TRUE;
+    s->NeedColdRestart = TRUE;
+
+    if (!ntasi_isp_watch_take_restart(&s->Watch)) {
+        AppleIspDirectLogStr(s, "STREAM_GAVE_UP\n");
+        NTASI_ISP_ERR("%s sends no pictures after %u restarts: gave up",
+                      Device->Backend->Name, NTASI_ISP_WATCH_RESTARTS);
+        return;
+    }
+    NTASI_ISP_ERR("%s sends no pictures: restart %u", Device->Backend->Name,
+                  s->Watch.restarts);
+
+    /* Not the first time: try it without the neural engine. */
+    if (s->Watch.restarts > 1u)
+        AppleIspAneFirmwareFailed(Device);
+
+    st = AppleIspDirectPinRun(Device, Device->CapturePin->ConnectionFormat, FALSE);
+    if (NT_SUCCESS(st)) {
+        Device->Telemetry.StreamsRestarted++;
+        return;
+    }
+    /* Again, but let a pin that wants to stop go first. */
+    s->NeedColdRestart = TRUE;
+    s->StreamLost = TRUE;
+    AppleIspServiceSignal(Device);
+}
+
+VOID AppleIspDirectWatchStream(_Inout_ PNTASI_ISP_DEVICE Device)
+{
+    APPLE_ISP_DIRECT_STATE *s = &Device->Direct;
+    BOOLEAN again = s->StreamLost;
+    LARGE_INTEGER now;
+
+    if (!Device->Streaming && !again)
+        return;
+
+    /* Whoever holds it starts, stops or reads the stream; the next look is
+     * 4 ms away.  A restart that failed has no next look. */
+    now.QuadPart = 0;
+    if (KeWaitForSingleObject(&Device->RestartLock, Executive, KernelMode, FALSE,
+                              again ? NULL : &now) != STATUS_SUCCESS)
+        return;
+    if (Device->RuntimeUp && Device->CapturePin != NULL &&
+        (s->StreamLost || (Device->Streaming && DirectStreamSilent(Device))))
+        DirectStreamRestart(Device);
+    (VOID)KeReleaseMutex(&Device->RestartLock, FALSE);
+}
+
 NTSTATUS AppleIspDirectColdRestart(_Inout_ PNTASI_ISP_DEVICE Device)
 {
     const NTASI_ISP_DIRECT_BACKEND *b = Device->Backend;
@@ -1384,10 +1502,6 @@ NTSTATUS AppleIspDirectColdRestart(_Inout_ PNTASI_ISP_DEVICE Device)
     Device->CapturePin = savedPin;
     KeReleaseSpinLock(&Device->StateLock, irql);
 
-    Device->Telemetry.Phase = (ULONG)NtasiIspPhaseResourcesMapped;
-    Device->Telemetry.FailureStatus = STATUS_SUCCESS;
-    Device->Telemetry.CommandTimeouts = 0u;
-
     st = AppleIspDirectBring(Device);
     return st;
 }
@@ -1405,8 +1519,16 @@ NTSTATUS AppleIspDirectBring(_Inout_ PNTASI_ISP_DEVICE Device)
     NTSTATUS st;
 
     Device->Direct.NeedColdRestart = FALSE;
+    Device->Direct.FwDead = FALSE;
     Device->Direct.IdleOff = FALSE;
+    /* What the old firmware did does not count, also not after a sleep. */
+    Device->Telemetry.Phase = (ULONG)NtasiIspPhaseResourcesMapped;
+    Device->Telemetry.FailureStatus = STATUS_SUCCESS;
+    Device->Telemetry.CommandTimeouts = 0u;
     st = Device->Backend->Bring(Device);
+    /* The next one who wants the camera tries again. */
+    if (!NT_SUCCESS(st))
+        Device->Direct.NeedColdRestart = TRUE;
     /* A failed bring-up as well: it can leave domains up. */
     AppleIspDirectIdleUpdate(Device);
     return st;

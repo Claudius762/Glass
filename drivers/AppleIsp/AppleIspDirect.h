@@ -136,6 +136,16 @@ typedef struct _APPLE_ISP_DIRECT_STATE {
     volatile LONG BgRestartPending;
 
     /*
+     * A firmware that died under a running stream, changed under RestartLock.
+     * FwDead: it gets no more commands, each would wait out its limit; the next
+     * bring-up clears it.  StreamLost: a restart of the stream failed and the
+     * service thread tries again.
+     */
+    struct ntasi_isp_watch Watch;
+    BOOLEAN FwDead;
+    BOOLEAN StreamLost;
+
+    /*
      * Idle power-off (Backend->FwIdleMs), changed under RestartLock.  IdleSince
      * is the interrupt time of the last use, 0 while a pin uses the camera or
      * the firmware is off.  IdleOff: powered off by it, the next
@@ -410,6 +420,9 @@ _IRQL_requires_max_(PASSIVE_LEVEL)
 VOID AppleIspDirectStreamRelease(_Inout_ struct _NTASI_ISP_DEVICE *Device);
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
+VOID AppleIspDirectStreamRefill(_Inout_ struct _NTASI_ISP_DEVICE *Device);
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS AppleIspDirectStreamSubmit(_Inout_ struct _NTASI_ISP_DEVICE *Device,
                                     _In_ BOOLEAN PreStart);
 
@@ -436,6 +449,13 @@ VOID AppleIspDirectSubDomainsDown(_Inout_ struct _NTASI_ISP_DEVICE *Device,
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 VOID AppleIspDirectStreamHalt(_Inout_ struct _NTASI_ISP_DEVICE *Device);
+
+/* The service thread's look at a running stream: restarts it when the firmware
+ * stopped sending pictures. */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+VOID AppleIspDirectWatchStream(_Inout_ struct _NTASI_ISP_DEVICE *Device);
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS AppleIspDirectColdRestart(_Inout_ struct _NTASI_ISP_DEVICE *Device);
 
 /* Bring the firmware up from off, then count it as idle until a pin uses it. */
