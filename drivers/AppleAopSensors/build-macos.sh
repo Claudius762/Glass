@@ -5,8 +5,9 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-aop-sensors
+KMDF_OPT_FLAGS=(/O2 /Z7)
 KMDF_INTEGRITY_CHECK=1
-KMDF_SIGN=1
+KMDF_SIGN=optional
 KMDF_SIGN_NAME="Aurora AppleAopSensors Driver"
 KMDF_DRIVERVER_PREFIX="1.0"
 KMDF_EXTRA_REQUIRED=("$sdk_include/shared/vhf.h" "$wdk_lib/vhfkm.lib")

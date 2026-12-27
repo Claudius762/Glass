@@ -4,6 +4,7 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-spi3-diag
+KMDF_OPT_FLAGS=(/O2)
 KMDF_EXTRA_REQUIRED=("$sdk_include/shared/vhf.h" "$wdk_lib/vhfkm.lib")
 KMDF_EXTRA_INCLUDES=("$project_dir/drivers/AppleSpiHid" "$project_dir/drivers/AppleMtpHid")
 KMDF_EXTRA_CFLAGS=(/DAPPLE_SPI3_ENABLE_DIAGNOSTICS=0)
