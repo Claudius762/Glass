@@ -3,8 +3,7 @@
 #
 # Cross-build AppleAgxWddm.sys (WDDM render miniport, ARM64) from macOS.
 #
-# Same toolchain shape as drivers/AppleDisplay/build-macos.sh, because both are
-# WDM-class display miniports linking displib.lib rather than KMDF drivers:
+# WDM-class display miniport linking displib.lib rather than KMDF:
 #   clang-cl --target=aarch64-pc-windows-msvc  +  lld-link /driver
 #
 # What this proves and what it does not:
@@ -122,8 +121,8 @@ cflags=(
     # lint rejects regressions to executable or legacy APIs.
     /DPOOL_NX_OPTIN=1
     /DNTDDI_VERSION=0x0A000010 /D_WIN32_WINNT=0x0A00
-    # Same suppression set drivers/AppleDisplay/build-macos.sh:41-47 uses.
-    # Every one of these fires inside WDK headers, not in our code.
+    # WDK header warning suppressions; every one fires inside WDK headers, not
+    # in our code.
     /clang:-Wno-unknown-pragmas
     /clang:-Wno-ignored-attributes /clang:-Wno-nonportable-include-path
     /clang:-Wno-ignored-pragma-intrinsic /clang:-Wno-pragma-pack
@@ -319,17 +318,7 @@ objs=()
 for src in $sources; do
     obj="$out/${src:t:r}.obj"
     print "  CC  ${src:t}"
-    extra_flags=()
-    if [[ $src == "$project_dir/drivers/AppleDisplay/AppleDisplay.c" ||
-          $src == "$project_dir/drivers/AppleDisplay/AppleDisplayAsync.c" ||
-          $src == "$project_dir/drivers/AppleDisplay/AppleDisplayInterfaces.c" ]]; then
-        # Standalone-only AddDevice/DriverEntry callbacks are deliberately
-        # unreachable in library mode; the full miniport owns those outer
-        # lifecycle boundaries.
-        extra_flags=(/DAPPLE_DISPLAY_EMBEDDED_LIBRARY=1
-                     /clang:-Wno-unused-function)
-    fi
-    "$CLANG_CL" $cflags $extra_flags /Fo"$obj" -- "$src"
+    "$CLANG_CL" $cflags /Fo"$obj" -- "$src"
     objs+=("$obj")
 done
 
@@ -538,8 +527,7 @@ fi
 # that loads it at runtime (DlpLoadDxgkrnl -> \Device\DxgKrnl, the DXGKrnl
 # service key). Proving those UTF-16 strings are present is how we know
 # DxgkInitialize actually linked rather than being dead-stripped.
-# macOS `strings` has no -el, so read the bytes directly, as
-# drivers/AppleDisplay/build-macos.sh:134 does.
+# macOS `strings` has no -el, so read the bytes directly.
 python3 - "$out/AppleAgxWddm.sys" <<'PY'
 import sys
 data = open(sys.argv[1], "rb").read()

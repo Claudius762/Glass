@@ -6,18 +6,6 @@ static VOID AppleDisplayRingWorker(_In_ PVOID Context);
 static VOID AppleDisplayQueueRingWorker(
     _Inout_ PAPPLE_DISPLAY_DEVICE Device, _In_ ULONG WakeSource);
 
-/* ---- boilerplate DDIs ---- */
-
-NTSTATUS AppleDisplayDispatchIoRequest(
-    _In_ const PVOID MiniportDeviceContext, _In_ ULONG VidPnSourceId,
-    _In_ PVIDEO_REQUEST_PACKET VideoRequestPacket)
-{
-    UNREFERENCED_PARAMETER(MiniportDeviceContext);
-    UNREFERENCED_PARAMETER(VidPnSourceId);
-    UNREFERENCED_PARAMETER(VideoRequestPacket);
-    return STATUS_NOT_IMPLEMENTED;
-}
-
 /*
  * Inbound DCP mailbox ISR. Runs at DIRQL.
  *
@@ -2124,11 +2112,4 @@ VOID AppleDisplayResetDevice(_In_ const PVOID MiniportDeviceContext)
         (VOID)KeCancelTimer(&Device->ChildConnectTimer);
         (VOID)KeRemoveQueueDpc(&Device->ChildConnectTimerDpc);
     }
-}
-
-VOID AppleDisplayUnload(VOID)
-{
-#if APPLE_DISPLAY_DIRECT_SESSION
-    AppleDisplayDirectOwnerStop(); /* item 27: never leave the thread behind */
-#endif
 }

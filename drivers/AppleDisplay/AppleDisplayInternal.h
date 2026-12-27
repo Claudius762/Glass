@@ -13,9 +13,7 @@
 #define APPLE_DISPLAY_DIRECT_BRIGHTNESS() FALSE
 #endif
 #include "AppleDisplayTransactionCore.h"
-#if defined(APPLE_DISPLAY_EMBEDDED_LIBRARY)
 #include "AppleDisplayLibrary.h"
-#endif
 
 /* Motion reuses the active image. Shape changes rotate across three mapped
  * images and wait rather than overwrite one still named by DCP. */
@@ -145,9 +143,6 @@ NTSTATUS AppleDisplayEnsureRetirementBarrierLocked(
     _In_ BOOLEAN AllowFailedStartStop);
 NTSTATUS AppleDisplaySetSourceVisibilityLocked(
     _Inout_ PAPPLE_DISPLAY_DEVICE Device, _In_ BOOLEAN Visible);
-NTSTATUS AppleDisplayDispatchIoRequest(
-    _In_ const PVOID MiniportDeviceContext, _In_ ULONG VidPnSourceId,
-    _In_ PVIDEO_REQUEST_PACKET VideoRequestPacket);
 BOOLEAN AppleDisplayInterruptRoutine(
     _In_ const PVOID MiniportDeviceContext, _In_ ULONG MessageNumber);
 VOID AppleDisplayScheduleCursor(
@@ -180,7 +175,6 @@ NTSTATUS AppleDisplayNotifyAcpiEvent(_In_ const PVOID MiniportDeviceContext,
                                             _In_ ULONG Event, _In_ PVOID Argument,
                                             _Out_ PULONG AcpiFlags);
 VOID AppleDisplayResetDevice(_In_ const PVOID MiniportDeviceContext);
-VOID AppleDisplayUnload(VOID);
 VOID AppleDisplayInterfaceOpenAdmission(
     _Inout_ PAPPLE_DISPLAY_DEVICE Device);
 LONG AppleDisplayInterfaceCloseAdmission(
@@ -223,8 +217,6 @@ NTSTATUS AppleDisplayProbeSwapCompletionLocked(
     _Inout_ PAPPLE_DISPLAY_DEVICE Device);
 NTSTATUS AppleDisplayQueryInterface(_In_ const PVOID MiniportDeviceContext,
                                            _In_ PQUERY_INTERFACE QueryInterface);
-VOID AppleDisplayControlEtwLogging(_In_ BOOLEAN Enable, _In_ ULONG Flags,
-                                          _In_ UCHAR Level);
 NTSTATUS AppleDisplaySetPointerPosition(
     _In_ const HANDLE hAdapter,
     _In_ const DXGKARG_SETPOINTERPOSITION *pSetPointerPosition);
@@ -232,10 +224,6 @@ NTSTATUS AppleDisplayReleaseCursorLocked(
     _Inout_ PAPPLE_DISPLAY_DEVICE Device);
 NTSTATUS AppleDisplaySetPointerShape(
     _In_ const HANDLE hAdapter, _In_ const DXGKARG_SETPOINTERSHAPE *pSetPointerShape);
-NTSTATUS AppleDisplayEscape(_In_ const HANDLE hAdapter,
-                                   _In_ const DXGKARG_ESCAPE *pEscape);
-NTSTATUS AppleDisplayCollectDbgInfo(
-    _In_ const HANDLE hAdapter, _In_ const DXGKARG_COLLECTDBGINFO *pCollectDbgInfo);
 
 #if APPLE_DISPLAY_HARDWARE_CURSOR_ENABLED
 NTSTATUS AppleDisplayAllocateCursorLocked(

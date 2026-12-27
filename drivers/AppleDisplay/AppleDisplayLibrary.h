@@ -3,14 +3,12 @@
 #define ASI_APPLE_DISPLAY_LIBRARY_H
 
 /*
- * Reusable display half of AppleDisplay.
+ * Embedded display library surface compiled into AppleAgxWddm.
  *
- * The standalone AppleDisplay.sys KMDOD and the full AppleAgxWddm miniport
- * must not grow independent copies of the J414s panel/DCP/VidPN state
- * machine.  AppleDisplay.c remains the one implementation; when it is built
- * with APPLE_DISPLAY_EMBEDDED_LIBRARY it omits DriverEntry and exports this
- * narrow wrapper surface.  The caller owns APPLE_DISPLAY_DEVICE storage and
- * passes that storage -- never the enclosing adapter -- to every callback.
+ * AppleDisplay implements the shared panel/DCP/VidPN state machine as a
+ * library without a standalone DriverEntry.  The caller owns
+ * APPLE_DISPLAY_DEVICE storage and passes that storage -- never the enclosing
+ * adapter -- to every callback.
  */
 
 #include "AppleDisplay.h"
