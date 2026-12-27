@@ -290,7 +290,7 @@ def fence(tree, d, out, header):
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
            '-Wno-unused-parameter', '-Wno-missing-braces', '-fsanitize=address,undefined',
            '-fno-sanitize-recover=undefined', '-I', str(HERE), '-I', str(out), '-I', str(d / 'core'),
-           '-I', str(cores / 'agx-cmdstream-core'), '-I', str(cores / 'agx-uat-core'),
+           '-I', str(cores / 'agx-cmdstream-core'),
            str(out / 'gen-fence.c'), str(d / 'core/agxw_unified_noprod.c'), '-o', str(out / 'fence')]
     b = subprocess.run(cmd, capture_output=True, text=True)
     (out / 'build-fence.log').write_text(' '.join(cmd) + '\n' + b.stdout + b.stderr)
@@ -364,12 +364,12 @@ def lost(tree, d, out):
     srcs = [out / 'gen-lost.c', core / 'agxw_boot_common.c', core / 'agxw_rtkit_common.c',
             core / 'agxw_agx3_boot.c', core / 'agxw_agx3_graph.c', core / 'agxw_kernel_uat.c',
             core / 'agxw_vm.c', core / 'agxw_profile.c', core / 'agxw_contract.c',
-            cores / 'agx-uat-core/agx_uat.c']
+            core / 'agx_uat.c']
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
            '-Wno-unused-parameter', '-Wno-missing-braces', '-fsanitize=address,undefined',
            '-fno-sanitize-recover=undefined', '-I', str(HERE), '-I', str(out), '-I', str(core),
-           '-I', str(cores / 'agx-cmdstream-core'), '-I', str(cores / 'agx-uat-core'),
-           '-I', str(cores / 'kmd-uapi-core'), *[str(p) for p in srcs], '-o', str(out / 'lost')]
+           '-I', str(cores / 'agx-cmdstream-core'),
+           *[str(p) for p in srcs], '-o', str(out / 'lost')]
     b = subprocess.run(cmd, capture_output=True, text=True)
     (out / 'build-lost.log').write_text(' '.join(cmd) + '\n' + b.stdout + b.stderr)
     if b.returncode != 0:
@@ -417,8 +417,8 @@ def option_a(tree, d, out):
            '#include "option-a-shim.h"', '#include "option-a-model.c"']
     gen += [prototype(f) for f in fns] + stubs + fns + ['#include "option-a-cases.c"']
     (out / 'gen-option-a.c').write_text('\n'.join(gen) + '\n')
-    uat = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'
-    bo = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-bo-backing-core'
+    uat = tree / 'drivers/AppleAgxWddm/core'
+    bo = tree / 'drivers/AppleAgxWddm/core'
     disp = tree / 'common/display'
     srcs = [out / 'gen-option-a.c', d / 'core/agxw_backing_pool.c', d / 'core/agxw_profile.c',
             d / 'core/agxw_contract.c', d / 'core/agxw_vm.c', bo / 'agx_bo_backing.c', uat / 'agx_uat.c']
@@ -502,8 +502,8 @@ def main():
         gen += ['#include "cases.c"']
     (out / 'gen-paging.c').write_text('\n'.join(gen) + '\n')
 
-    uat = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'
-    bo = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-bo-backing-core'
+    uat = tree / 'drivers/AppleAgxWddm/core'
+    bo = tree / 'drivers/AppleAgxWddm/core'
     srcs = [out / 'gen-paging.c', d / 'core/agxw_paging.c', d / 'core/agxw_contract.c', d / 'core/agxw_backing_pool.c',
             d / 'core/agxw_vm.c', d / 'core/agxw_profile.c', d / 'core/agxw_uat_backend.c', uat / 'agx_uat.c']
     cmd = ['/usr/bin/cc', '-std=c11', '-g', '-O1', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',

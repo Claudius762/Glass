@@ -89,7 +89,7 @@ def main():
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=False)
     core = ROOT / "drivers/AppleAgxWddm/core"
-    uat = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
+    uat = ROOT / "drivers/AppleAgxWddm/core"
     sources = [HERE / "replay.c", HERE / "run.py", HERE / "FAILURE-MODEL.md",
                HERE / "decode-g17-counter-check-v1.py", HERE / "decode-g17-waits-v1.py",
                HERE / "decode-trace-v2.c", HERE / "decode-trace-v3.c",

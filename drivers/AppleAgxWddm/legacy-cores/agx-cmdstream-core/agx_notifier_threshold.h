@@ -65,7 +65,6 @@ void ntasi_agx_notifier_threshold_txn_init(
 
 /* Read the live threshold. `threshold` is the 8-byte little-endian buffer
  * firmware reads (NTASI_AGX_G14X_THRESHOLD_SIZE). */
-uint64_t ntasi_agx_notifier_threshold_read(const uint8_t *threshold);
 
 /*
  * Add `count` to the threshold, once per transaction.

@@ -775,46 +775,6 @@ int ntasi_agx_event_completion_prepare_diagnostic_in_place(
     workspace->plan_digest = plan_digest(workspace);
     return NTASI_AGX_EVENT_COMPLETION_OK;
 }
-
-int ntasi_agx_event_completion_prepare_diagnostic(
-    const struct ntasi_agx_event_drain_transaction *event,
-    const struct ntasi_agx_queue_store *queues,
-    const struct ntasi_agx_submission_owner_store *owners,
-    struct ntasi_agx_event_completion_transaction *transaction,
-    struct ntasi_agx_event_completion_transaction *workspace,
-    struct ntasi_agx_event_completion_owner_failure *owner_failure)
-{
-    int rc;
-
-    if (owner_failure != NULL)
-        memset(owner_failure, 0, sizeof(*owner_failure));
-    if (transaction == NULL || workspace == NULL ||
-        transaction == workspace)
-        return NTASI_AGX_EVENT_COMPLETION_ERR_ARGUMENT;
-    rc = ntasi_agx_event_completion_prepare_diagnostic_in_place(
-        event, queues, owners, workspace, owner_failure);
-    if (rc == NTASI_AGX_EVENT_COMPLETION_OK)
-        *transaction = *workspace;
-    memset(workspace, 0,
-           offsetof(struct ntasi_agx_event_completion_transaction, actions));
-    workspace->ledger_digest = 0;
-    workspace->plan_digest = 0;
-    workspace->state = 0;
-    memset(workspace->reserved, 0, sizeof(workspace->reserved));
-    return rc;
-}
-
-int ntasi_agx_event_completion_prepare(
-    const struct ntasi_agx_event_drain_transaction *event,
-    const struct ntasi_agx_queue_store *queues,
-    const struct ntasi_agx_submission_owner_store *owners,
-    struct ntasi_agx_event_completion_transaction *transaction,
-    struct ntasi_agx_event_completion_transaction *workspace)
-{
-    return ntasi_agx_event_completion_prepare_diagnostic(
-        event, queues, owners, transaction, workspace, NULL);
-}
-
 static int poison(struct ntasi_agx_event_completion_transaction *transaction)
 {
     transaction->state = NTASI_AGX_EVENT_COMPLETION_POISONED;

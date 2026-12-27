@@ -41,33 +41,6 @@ static const uint8_t agx_uat_perm_gpu_table[4][4] = {
     {P_NONE, P_NONE, P_NONE, P_NONE},
 };
 
-/* access_fw(gl=False), OS==0 branch, uat.py:88-92. */
-static const uint8_t agx_uat_perm_fw_gl0_table[4][4] = {
-    {P_NONE, P_NONE, P_NONE, P_NONE},
-    {P_NONE, P_RW, P_NONE, P_RW},
-    {P_NONE, P_RX, P_NONE, P_NONE},
-    {P_RX, P_R, P_NONE, P_R},
-};
-
-/* access_fw(gl=True), OS==0 branch, uat.py:93-97. */
-static const uint8_t agx_uat_perm_fw_gl1_table[4][4] = {
-    {P_NONE, P_NONE, P_NONE, P_RW},
-    {P_NONE, P_NONE, P_NONE, P_RW},
-    {P_RX, P_NONE, P_NONE, P_R},
-    {P_RX, P_RW, P_NONE, P_R},
-};
-
-/* access_fw(), OS==1 branch, uat.py:100-105 -- used for BOTH gl values (the
- * Python `else` arm ignores `gl` entirely). Row AP=0, col (UXN=1,PXN=0) is
- * uat.py's own "-?" -- an unresolved entry in the source we are porting, not
- * a gap we are filling in; see NTASI_AGX_UAT_PERM_UNKNOWN in agx_uat.h. */
-static const uint8_t agx_uat_perm_fw_os_table[4][4] = {
-    {P_NONE, P_R, P_UNK, P_RW},
-    {P_R, P_NONE, P_RW, P_RW},
-    {P_NONE, P_NONE, P_NONE, P_NONE},
-    {P_NONE, P_NONE, P_NONE, P_NONE},
-};
-
 int ntasi_agx_uat_user_protection(bool read, bool write,
                                   struct ntasi_agx_uat_prot *prot_out)
 {
@@ -167,20 +140,6 @@ uint8_t ntasi_agx_uat_perm_gpu(uint64_t pte)
     unsigned pxn = (unsigned)((pte >> 53) & 1u);
     return agx_uat_perm_gpu_table[ap][(uxn << 1) | pxn];
 }
-
-uint8_t ntasi_agx_uat_perm_fw(uint64_t pte, bool gl)
-{
-    unsigned os = (unsigned)((pte >> 55) & 1u);
-    unsigned ap = (unsigned)((pte >> 6) & 3u);
-    unsigned uxn = (unsigned)((pte >> 54) & 1u);
-    unsigned pxn = (unsigned)((pte >> 53) & 1u);
-    unsigned idx = (uxn << 1) | pxn;
-
-    if (!os)
-        return gl ? agx_uat_perm_fw_gl1_table[ap][idx] : agx_uat_perm_fw_gl0_table[ap][idx];
-    return agx_uat_perm_fw_os_table[ap][idx];
-}
-
 uint64_t ntasi_agx_uat_ttbr_encode(uint64_t pa, uint16_t asid)
 {
     uint64_t baddr = pa & NTASI_AGX_UAT_TTBR_BADDR_MASK;

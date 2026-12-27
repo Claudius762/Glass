@@ -192,8 +192,6 @@ int ntasi_agx_queue_create(struct ntasi_agx_queue_store *store, uint32_t queue_i
 int ntasi_agx_queue_can_destroy(
     const struct ntasi_agx_queue_store *store, uint32_t queue_id);
 int ntasi_agx_queue_destroy(struct ntasi_agx_queue_store *store, uint32_t queue_id);
-int ntasi_agx_queue_recover(struct ntasi_agx_queue_store *store, uint32_t queue_id,
-                            uint32_t *out_generation);
 
 /* Report exactly what ntasi_agx_queue_can_destroy() would refuse on.  A queue
  * that cannot be destroyed pins its VM, its device and its process, and
@@ -244,9 +242,6 @@ int ntasi_agx_queue_query_prior_events(
 
 /* Mutation-free identity check used immediately before cross-store sync
  * materialization and arm. Output order is part of the prepared contract. */
-int ntasi_agx_queue_validate_prepared_outputs(
-    const struct ntasi_agx_queue_store *store, uint64_t token,
-    const struct ntasi_agx_queue_sync *out_syncs, uint32_t out_sync_count);
 
 /* PREPARED -> ARMED after all timeline points have been atomically
  * materialized.  ARMED cannot be aborted; use fail() on any later error. */

@@ -92,15 +92,6 @@ struct ntasi_agx_vm_heap_backing_request {
 int ntasi_agx_vm_heap_set_init(struct ntasi_agx_vm_heap_set *set,
                                uint64_t kernel_start,
                                uint64_t kernel_end);
-int ntasi_agx_vm_heap_split(
-    uint64_t kernel_start,
-    uint64_t kernel_end,
-    struct ntasi_agx_vm_heap_class_info
-        out[NTASI_AGX_VM_HEAP_CLASS_COUNT]);
-int ntasi_agx_vm_heap_class_query(
-    const struct ntasi_agx_vm_heap_set *set,
-    enum ntasi_agx_vm_heap_class heap_class,
-    struct ntasi_agx_vm_heap_class_info *out);
 int ntasi_agx_vm_heap_transaction_begin(
     const struct ntasi_agx_vm_heap_set *set,
     struct ntasi_agx_vm_heap_transaction *transaction);

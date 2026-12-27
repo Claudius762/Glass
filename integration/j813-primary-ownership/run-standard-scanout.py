@@ -77,7 +77,7 @@ def main():
     origin = ['-DAGXW_ORIGIN_ACCOUNT=1'] if 'FromSetAddress' in function(t, 'AgxwStandardSnapshotAccount') else []
     kmd = [cc, '-c', '-std=c11', '-g', '-O1', *origin, '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
            '-Wno-unused-parameter', '-Wno-multichar', *san, '-I' + str(H), '-I' + str(o), '-I' + str(D / 'core'),
-           '-I' + str(R / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core')]
+           '-I' + str(R / 'drivers/AppleAgxWddm/core')]
     dcp = [cc, '-c', '-std=c11', '-g', '-Wall', '-Wextra', '-Wpedantic', '-Wconversion', '-Werror', *san,
            '-I' + str(A), '-I' + str(H)]
     objs, cmds = [], []

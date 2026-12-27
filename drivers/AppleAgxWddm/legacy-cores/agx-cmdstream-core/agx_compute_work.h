@@ -124,7 +124,6 @@ struct ntasi_agx_g14x_compute_buffers {
     struct ntasi_agx_g14x_compute_blob microsequence;
 };
 
-size_t ntasi_agx_g14x_compute_microsequence_size(bool has_user_timestamps);
 size_t ntasi_agx_compute_work_size(uint32_t gpu_generation);
 size_t ntasi_agx_compute_microsequence_size(uint32_t gpu_generation,
                                             bool has_user_timestamps);

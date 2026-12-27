@@ -96,7 +96,7 @@ static bool ranges_overlap(const struct byte_range *a, const struct byte_range *
     return a->start < b->end && b->start < a->end;
 }
 
-size_t ntasi_agx_g14x_compute_microsequence_size(bool has_user_timestamps)
+static size_t ntasi_agx_g14x_compute_microsequence_size(bool has_user_timestamps)
 {
     return has_user_timestamps ? NTASI_AGX_G14X_COMPUTE_MICROSEQ_TS_SIZE :
                                  NTASI_AGX_G14X_COMPUTE_MICROSEQ_SIZE;
@@ -294,7 +294,6 @@ static size_t put_microsequence(uint8_t *micro,
     op += 4;
     return (size_t)(op - start);
 }
-
 
 static void put_timestamp_g13(uint8_t *op,
                               const struct ntasi_agx_g14x_compute_config *config,

@@ -11,7 +11,7 @@ uint8_t apple_pmgr_ps_actual(uint32_t reg)
     return (uint8_t)((reg & APPLE_PMGR_PS_ACTUAL_MASK) >> APPLE_PMGR_PS_ACTUAL_SHIFT);
 }
 
-uint8_t apple_pmgr_ps_min(uint32_t reg)
+static uint8_t apple_pmgr_ps_min(uint32_t reg)
 {
     return (uint8_t)((reg & APPLE_PMGR_PS_MIN_MASK) >>
                      APPLE_PMGR_PS_MIN_SHIFT);
@@ -24,7 +24,7 @@ uint32_t apple_pmgr_set_mode_value(uint32_t old, uint8_t target_mode)
     return (old & ~APPLE_PMGR_PS_TARGET_MASK) | set;
 }
 
-uint32_t apple_pmgr_linux_set_mode_value(uint32_t old, uint8_t target_mode)
+static uint32_t apple_pmgr_linux_set_mode_value(uint32_t old, uint8_t target_mode)
 {
     uint32_t clear = APPLE_PMGR_DEV_DISABLE | APPLE_PMGR_PS_RESET |
                      APPLE_PMGR_AUTO_ENABLE | APPLE_PMGR_WAS_CLKGATED |
@@ -34,12 +34,12 @@ uint32_t apple_pmgr_linux_set_mode_value(uint32_t old, uint8_t target_mode)
     return (old & ~clear) | set;
 }
 
-uint32_t apple_pmgr_linux_auto_enable_value(uint32_t programmed)
+static uint32_t apple_pmgr_linux_auto_enable_value(uint32_t programmed)
 {
     return programmed | APPLE_PMGR_AUTO_ENABLE;
 }
 
-uint32_t apple_pmgr_linux_set_min_value(uint32_t old, uint8_t minimum_mode)
+static uint32_t apple_pmgr_linux_set_min_value(uint32_t old, uint8_t minimum_mode)
 {
     uint32_t clear = APPLE_PMGR_WAS_CLKGATED |
                      APPLE_PMGR_WAS_PWRGATED | APPLE_PMGR_PS_MIN_MASK;
@@ -78,100 +78,6 @@ static bool apple_pmgr_mode_valid(uint8_t mode)
     return mode == APPLE_PMGR_PS_ACTIVE ||
            mode == APPLE_PMGR_PS_CLKGATE ||
            mode == APPLE_PMGR_PS_PWRGATE;
-}
-
-static void apple_pmgr_transition_clear(
-    struct apple_pmgr_transition *transition)
-{
-    transition->phase = APPLE_PMGR_TRANSITION_EMPTY;
-    transition->target_mode = 0;
-    transition->original_mode = 0;
-    transition->reserved = 0;
-    transition->original_snapshot = 0;
-    transition->write_value = 0;
-    transition->observations = 0;
-}
-
-int apple_pmgr_transition_prepare(struct apple_pmgr_transition *transition,
-                                  uint8_t target_mode)
-{
-    if (transition == NULL || !apple_pmgr_mode_valid(target_mode) ||
-        transition->phase != APPLE_PMGR_TRANSITION_EMPTY)
-        return APPLE_PMGR_TRANSITION_INVALID;
-
-    apple_pmgr_transition_clear(transition);
-    transition->target_mode = target_mode;
-    transition->phase = APPLE_PMGR_TRANSITION_PREPARED;
-    return APPLE_PMGR_TRANSITION_OK;
-}
-
-int apple_pmgr_transition_bind_snapshot(
-    struct apple_pmgr_transition *transition, uint32_t snapshot)
-{
-    if (transition == NULL ||
-        transition->phase != APPLE_PMGR_TRANSITION_PREPARED)
-        return APPLE_PMGR_TRANSITION_INVALID;
-    if (apple_pmgr_dev_disabled(snapshot) ||
-        !apple_pmgr_mode_valid(apple_pmgr_ps_target(snapshot)))
-        return APPLE_PMGR_TRANSITION_BLOCKED;
-
-    transition->original_snapshot = snapshot;
-    transition->original_mode = apple_pmgr_ps_target(snapshot);
-    transition->write_value =
-        apple_pmgr_set_mode_value(snapshot, transition->target_mode);
-    transition->phase = APPLE_PMGR_TRANSITION_WRITE_READY;
-    return APPLE_PMGR_TRANSITION_OK;
-}
-
-int apple_pmgr_transition_mark_written(
-    struct apple_pmgr_transition *transition)
-{
-    if (transition == NULL ||
-        transition->phase != APPLE_PMGR_TRANSITION_WRITE_READY)
-        return APPLE_PMGR_TRANSITION_INVALID;
-
-    transition->phase = APPLE_PMGR_TRANSITION_POLLING;
-    transition->observations = 0;
-    return APPLE_PMGR_TRANSITION_OK;
-}
-
-int apple_pmgr_transition_observe(struct apple_pmgr_transition *transition,
-                                  uint32_t snapshot)
-{
-    if (transition == NULL ||
-        transition->phase != APPLE_PMGR_TRANSITION_POLLING)
-        return APPLE_PMGR_TRANSITION_INVALID;
-
-    transition->observations++;
-    if (apple_pmgr_mode_reached(snapshot, transition->target_mode)) {
-        transition->phase = APPLE_PMGR_TRANSITION_SETTLED;
-        return APPLE_PMGR_TRANSITION_OK;
-    }
-    if (transition->observations >= APPLE_PMGR_POLL_TIMEOUT) {
-        transition->phase = APPLE_PMGR_TRANSITION_FAILED;
-        return APPLE_PMGR_TRANSITION_TIMEOUT;
-    }
-    return APPLE_PMGR_TRANSITION_PENDING;
-}
-
-bool apple_pmgr_transition_is_reversible(
-    const struct apple_pmgr_transition *transition)
-{
-    return transition != NULL &&
-           (transition->phase == APPLE_PMGR_TRANSITION_EMPTY ||
-            transition->phase == APPLE_PMGR_TRANSITION_PREPARED ||
-            transition->phase == APPLE_PMGR_TRANSITION_WRITE_READY);
-}
-
-int apple_pmgr_transition_cancel(struct apple_pmgr_transition *transition)
-{
-    if (transition == NULL)
-        return APPLE_PMGR_TRANSITION_INVALID;
-    if (!apple_pmgr_transition_is_reversible(transition))
-        return APPLE_PMGR_TRANSITION_NOT_REVERSIBLE;
-
-    apple_pmgr_transition_clear(transition);
-    return APPLE_PMGR_TRANSITION_OK;
 }
 
 struct apple_pmgr_domain_change {
@@ -325,13 +231,6 @@ static void apple_pmgr_gpu_power_capture(
     power->inherited_afr = changes[0].original_snapshot;
     power->inherited_gfx = changes[1].original_snapshot;
 }
-
-int apple_pmgr_gpu_power_up(const struct apple_pmgr_gpu_io *io,
-                            struct apple_pmgr_gpu_power *power)
-{
-    return apple_pmgr_gpu_power_up_traced(io, power, NULL);
-}
-
 int apple_pmgr_gpu_power_up_traced(const struct apple_pmgr_gpu_io *io,
                                    struct apple_pmgr_gpu_power *power,
                                    struct apple_pmgr_gpu_trace *trace)
@@ -588,7 +487,7 @@ int apple_pmgr_gpu_power_commit(struct apple_pmgr_gpu_power *power)
     return APPLE_PMGR_TRANSITION_OK;
 }
 
-int apple_pmgr_gpu_power_abort(const struct apple_pmgr_gpu_io *io,
+static int apple_pmgr_gpu_power_abort(const struct apple_pmgr_gpu_io *io,
                                struct apple_pmgr_gpu_power *power)
 {
     struct apple_pmgr_domain_change changes[2] = {{0}, {0}};

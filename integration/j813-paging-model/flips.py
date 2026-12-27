@@ -137,7 +137,7 @@ def build_and_run(tree, out):
     "FLIPS END" only when both runs reached their end."""
     names, absent = generate(tree, out)
     cc = '/opt/homebrew/opt/llvm/bin/clang'
-    timecore = tree / 'drivers/AppleAgxWddm/legacy-cores/agx-time-core'
+    timecore = tree / 'drivers/AppleAgxWddm/core'
     switch = tree / SWITCH_HEADER
     base = [cc, '-std=c17', '-g', '-O1', '-fshort-wchar', '-Wall', '-Wno-unused-function', '-Wno-unused-variable',
             '-Wno-unused-but-set-variable', '-Wno-missing-braces', '-Wno-unused-value', '-Wno-gnu-empty-struct',

@@ -278,9 +278,6 @@ struct ntasi_agx_initdata_uat_level_info {
  * index_mask=(num_entries-1)<<index_shift. The three real (index_shift,
  * num_entries) pairs used for T8103/T8112 (M1/M2) are (36,8), (25,2048),
  * (14,2048), phys_mask=0xffffffc000 (builder.py:635-648). */
-void ntasi_agx_initdata_uat_level_info_make(struct ntasi_agx_initdata_uat_level_info *out,
-                                             uint8_t index_shift, uint16_t num_entries,
-                                             uint64_t phys_mask);
 
 /* --------------------------------------------------------------------
  * ChannelInfo / ChannelInfoSet (channels.py:553-562). No Ver() gate; stable.
@@ -878,8 +875,6 @@ int ntasi_agx_initdata_g14x_v13_5_work_stats_addresses(
 /* Validate the three opaque calibration payload lengths before any copy or
  * UAT mapping. Larger or smaller blobs indicate a version/generation
  * mismatch and are rejected rather than truncated or zero-extended. */
-int ntasi_agx_initdata_g14x_v13_5_calibration_sizes_validate(
-    size_t hwdata_a_size, size_t hwdata_b_size, size_t globals_size);
 
 /* Also reject null and all-zero payloads. The bootloader DT reserves zero
  * placeholders before m1n1 fills them, so size validation alone cannot prove
@@ -892,10 +887,6 @@ int ntasi_agx_initdata_g14x_v13_5_calibration_sizes_validate(
  * emits on other inputs -- all of which are also not all zero, all of which
  * have different internal layouts, and any of which crashes AGX firmware
  * unrecoverably. Use ntasi_agx_initdata_g14x_v13_5_handoff_validate(). */
-int ntasi_agx_initdata_g14x_v13_5_calibration_blobs_validate(
-    const void *hwdata_a, size_t hwdata_a_size,
-    const void *hwdata_b, size_t hwdata_b_size,
-    const void *globals, size_t globals_size);
 
 /* --------------------------------------------------------------------
  * The preboot handoff stamp: what makes the calibration gate IDENTIFY the
@@ -1032,12 +1023,9 @@ enum ntasi_agx_initdata_handoff_result {
 /* zlib/PNG CRC-32 (reflected, poly 0xedb88320). Same function m1n1 stamps
  * with, so a mismatch means the bytes changed, not that the two disagree
  * about arithmetic. */
-uint32_t ntasi_agx_initdata_handoff_crc32(const void *data, size_t length);
 
 /* Offset of the stamp inside an aperture, or 0 if the payload would reach it
  * (which the caller must treat as fatal, never as "no stamp"). */
-size_t ntasi_agx_initdata_handoff_stamp_offset(size_t map_size,
-                                                size_t payload_size);
 
 /*
  * THE GATE. Judges the three PUBLISHED APERTURES (map lengths 0x8000 / 0x4000
@@ -1284,18 +1272,6 @@ int ntasi_agx_initdata_g13_v13_5_pending_submissions(
 int ntasi_agx_initdata_g13_v13_5_stats_frag_init(void *buffer,
                                                  size_t buffer_size);
 
-int ntasi_agx_initdata_g13_v13_5_work_stats_addresses(
-    const struct ntasi_agx_initdata_g13_v13_5_addresses *addresses,
-    uint64_t work_stats[3]);
-
-int ntasi_agx_initdata_g13_v13_5_calibration_sizes_validate(
-    size_t hwdata_a_size, size_t hwdata_b_size, size_t globals_size);
-
-int ntasi_agx_initdata_g13_v13_5_calibration_blobs_validate(
-    const void *hwdata_a, size_t hwdata_a_size,
-    const void *hwdata_b, size_t hwdata_b_size,
-    const void *globals, size_t globals_size);
-
 int ntasi_agx_initdata_g13_v13_5_handoff_validate(
     const void *hwdata_a, size_t hwdata_a_map_size,
     const void *hwdata_b, size_t hwdata_b_map_size,
@@ -1306,8 +1282,6 @@ int ntasi_agx_initdata_g13_v13_5_handoff_validate(
  * and DeviceControl 0x30-byte messages, Event/FWLog/KTrace 0x38, Stats
  * 0x40, FWCtl 0x14), so the G13 publisher uses the same calculated layout
  * as G14X but writes the non-G14X RuntimePointers object. */
-int ntasi_agx_initdata_g13_v13_5_channel_layout_make(
-    struct ntasi_agx_initdata_g14x_v13_5_channel_layout *layout);
 
 int ntasi_agx_initdata_g13_v13_5_channels_publish(
     struct ntasi_agx_initdata_region_b *runtime_pointers,
@@ -1360,8 +1334,6 @@ struct ntasi_agx_fault_info_reg {
     uint8_t reason_raw;           /* the raw 0..7 field value, always set */
     bool faulted;                 /* bit 0 (hw/agx.py:24) */
 };
-
-void ntasi_agx_fault_info_decode(uint64_t reg, struct ntasi_agx_fault_info_reg *out);
 
 /* Zero InitData Globals.pending_stamps[0..255] while firmware is halted
  * (matching Linux Asahi GpuManager::mark_pending_events before recover). */

@@ -542,10 +542,10 @@ fi
 # AppleAgxGpu portable producers. Build their J414s values in this driver's
 # gate too, so integration cannot silently fall back to a zero-cluster record.
 build_and_run agxw-properties \
-    -I "$root/legacy-cores/kmd-uapi-core" \
-    -I "$root/legacy-cores/agx-time-core" \
+    -I "$root/core" \
+    -I "$root/core" \
     -I "$root/legacy-cores/portable" \
-    "$root/legacy-cores/agx-time-core/agx_time.c" \
+    "$root/core/agx_time.c" \
     "$root/legacy-cores/portable/agxkmd_t6020_params.c" \
     "$root/tests/AgxwPropertiesTests.c"
 
@@ -553,9 +553,9 @@ build_and_run agxw-properties \
 # domain used by AGX with a bracketing CPU QPC sample.  Keep the arithmetic and
 # all fail-closed boundaries portable and exhaustively host-tested.
 build_and_run agxw-clock \
-    -I "$root/legacy-cores/agx-time-core" \
+    -I "$root/core" \
     "$root/core/agxw_clock.c" \
-    "$root/legacy-cores/agx-time-core/agx_time.c" \
+    "$root/core/agx_time.c" \
     "$root/tests/AgxwClockTests.c"
 
 # The CRTC_VSYNC one-shot schedule: the callback's decision and the overlap of
@@ -571,17 +571,17 @@ build_and_run agxw-history \
 # translates for that core rather than reimplementing it, and building against
 # the real header is what proves the seam.
 build_and_run agxw-paging \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_paging.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwPagingTests.c"
 
 build_and_run agxw-dma-copy \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_contract.c" \
     "$root/core/agxw_dma_copy.c" \
     "$root/core/agxw_profile.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwDmaCopyTests.c"
 
 build_and_run agxw-cdd-copy \
@@ -604,14 +604,14 @@ build_and_run agxw-direct-binding \
     "$root/tests/AgxwDirectBindingTests.c"
 
 build_and_run agxw-submit-resolution \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_submit_resolution.c" \
     "$root/tests/AgxwSubmitResolutionTests.c"
 
 build_and_run agxw-bo-backing \
-    -I "$root/legacy-cores/agx-bo-backing-core" \
-    "$root/legacy-cores/agx-bo-backing-core/agx_bo_backing.c" \
-    "$root/legacy-cores/agx-bo-backing-core/test_agx_bo_backing.c"
+    -I "$root/core" \
+    "$root/core/agx_bo_backing.c" \
+    "$root/tests/test_agx_bo_backing.c"
 
 # TDR recovery is the exact Asahi fw_status halt/resume state machine. Keep its
 # exhaustive ordered-write and bounded-poll gate in the unified KMD suite even
@@ -632,7 +632,7 @@ build_and_run agxw-resources \
 build_and_run agxw-j813-resources \
     -I "$root/../../common/display" \
     -I "$root/../AppleDart" \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_unified_resources.c" \
     "$root/../../common/display/AppleDisplayDirectCore.c" \
     "$root/../AppleDart/AppleDartCore.c" \
@@ -652,19 +652,19 @@ build_and_run agxw-firmware \
     "$root/tests/AgxwFirmwareTests.c"
 
 build_and_run agxw-context0 \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_context0.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwContext0Tests.c"
 
 build_and_run agxw-kernel-uat \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_kernel_uat.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwKernelUatTests.c"
 
 build_and_run agxw-kernel-policy \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     -I "$root/legacy-cores/agx-initdata-core" \
     -I "$root/legacy-cores/agx-hwdata-iomap-core" \
     -I "$root/legacy-cores/agx-rtkit-transport-core" \
@@ -677,7 +677,7 @@ build_and_run agxw-kernel-policy \
 build_and_run agxw-vm \
     "$root/core/agxw_contract.c" \
     "$root/core/agxw_vm.c" \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_profile.c" \
     "$root/tests/AgxwVmTests.c"
 
@@ -687,7 +687,7 @@ build_and_run agxw-context \
     -I "$root/legacy-cores/agx-cmdstream-core" \
     "$root/core/agxw_contract.c" \
     "$root/core/agxw_vm.c" \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_profile.c" \
     "$root/core/agxw_context.c" \
     "$root/legacy-cores/agx-cmdstream-core/agx_cmdstream.c" \
@@ -771,9 +771,9 @@ build_and_run agxw-completion \
     "$root/tests/AgxwCompletionTests.c"
 
 build_and_run agxw-uat-backend \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_uat_backend.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwUatBackendTests.c"
 
 build_and_run agxw-scanout \
@@ -789,8 +789,8 @@ build_and_run agxw-tdr-policy \
     "$root/tests/AgxwTdrPolicyTests.c"
 
 build_and_run agxw-g17-pipeline \
-    -I "$root/legacy-cores/agx-uat-core" \
-    -I "$root/legacy-cores/kmd-uapi-core" \
+    -I "$root/core" \
+    -I "$root/core" \
     "$root/core/agxw_boot_common.c" \
     "$root/core/agxw_rtkit_common.c" \
     "$root/core/agxw_job_common.c" \
@@ -812,11 +812,11 @@ build_and_run agxw-g17-pipeline \
     "$root/core/agxw_agx3_translate.c" \
     "$root/core/agxw_agx3_compute.c" \
     "$root/core/agxw_kernel_uat.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwAgx3PipelineTests.c"
 
 build_and_run agxw-agx3-boot-regionc \
-    -I "$root/legacy-cores/agx-uat-core" \
+    -I "$root/core" \
     "$root/core/agxw_boot_common.c" \
     "$root/core/agxw_rtkit_common.c" \
     "$root/core/agxw_agx3_boot.c" \
@@ -826,7 +826,7 @@ build_and_run agxw-agx3-boot-regionc \
     "$root/core/agxw_g18_boot.c" \
     "$root/core/agxw_g14_v27_2_boot.c" \
     "$root/core/agxw_kernel_uat.c" \
-    "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+    "$root/core/agx_uat.c" \
     "$root/tests/AgxwAgx3BootRegionCTests.c"
 
 # Kernel-API safety gate. Self-tests first: a guard nobody has seen fail is not
@@ -857,18 +857,18 @@ if command -v clang >/dev/null 2>&1; then
         "$root/tests/AgxwBackingPoolTests.c"
 
     sanitize_and_run agxw-properties \
-        -I "$root/legacy-cores/kmd-uapi-core" \
-        -I "$root/legacy-cores/agx-time-core" \
+        -I "$root/core" \
+        -I "$root/core" \
         -I "$root/legacy-cores/portable" \
-        "$root/legacy-cores/agx-time-core/agx_time.c" \
+        "$root/core/agx_time.c" \
         "$root/legacy-cores/portable/agxkmd_t6020_params.c" \
         "$root/tests/AgxwPropertiesTests.c"
 
     sanitize_and_run agxw-clock \
         -I "$root/core" \
-        -I "$root/legacy-cores/agx-time-core" \
+        -I "$root/core" \
         "$root/core/agxw_clock.c" \
-        "$root/legacy-cores/agx-time-core/agx_time.c" \
+        "$root/core/agx_time.c" \
         "$root/tests/AgxwClockTests.c"
 
     sanitize_and_run agxw-vsync-schedule \
@@ -881,17 +881,17 @@ if command -v clang >/dev/null 2>&1; then
         "$root/tests/AgxwHistoryTests.c"
 
     sanitize_and_run agxw-paging \
-        -I "$root/core" -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" -I "$root/core" \
         "$root/core/agxw_paging.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwPagingTests.c"
 
     sanitize_and_run agxw-dma-copy \
-        -I "$root/core" -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" -I "$root/core" \
         "$root/core/agxw_contract.c" \
         "$root/core/agxw_dma_copy.c" \
         "$root/core/agxw_profile.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwDmaCopyTests.c"
 
     sanitize_and_run agxw-cdd-copy \
@@ -919,14 +919,14 @@ if command -v clang >/dev/null 2>&1; then
 
     sanitize_and_run agxw-submit-resolution \
         -I "$root/core" \
-        -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" \
         "$root/core/agxw_submit_resolution.c" \
         "$root/tests/AgxwSubmitResolutionTests.c"
 
     sanitize_and_run agxw-bo-backing \
-        -I "$root/legacy-cores/agx-bo-backing-core" \
-        "$root/legacy-cores/agx-bo-backing-core/agx_bo_backing.c" \
-        "$root/legacy-cores/agx-bo-backing-core/test_agx_bo_backing.c"
+        -I "$root/core" \
+        "$root/core/agx_bo_backing.c" \
+        "$root/tests/test_agx_bo_backing.c"
 
     sanitize_and_run agxw-resources \
         -I "$root/core" \
@@ -941,7 +941,7 @@ if command -v clang >/dev/null 2>&1; then
         -I "$root/core" \
         -I "$root/../../common/display" \
         -I "$root/../AppleDart" \
-        -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" \
         "$root/core/agxw_unified_resources.c" \
         "$root/../../common/display/AppleDisplayDirectCore.c" \
         "$root/../AppleDart/AppleDartCore.c" \
@@ -964,20 +964,20 @@ if command -v clang >/dev/null 2>&1; then
         "$root/tests/AgxwFirmwareTests.c"
 
     sanitize_and_run agxw-context0 \
-        -I "$root/core" -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" -I "$root/core" \
         "$root/core/agxw_context0.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwContext0Tests.c"
 
     sanitize_and_run agxw-kernel-uat \
-        -I "$root/core" -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" -I "$root/core" \
         "$root/core/agxw_kernel_uat.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwKernelUatTests.c"
 
     sanitize_and_run agxw-kernel-policy \
         -I "$root/core" \
-        -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" \
         -I "$root/legacy-cores/agx-initdata-core" \
         -I "$root/legacy-cores/agx-hwdata-iomap-core" \
         -I "$root/legacy-cores/agx-rtkit-transport-core" \
@@ -989,7 +989,7 @@ if command -v clang >/dev/null 2>&1; then
         -I "$root/core" \
         "$root/core/agxw_contract.c" \
         "$root/core/agxw_vm.c" \
-        -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" \
         "$root/core/agxw_profile.c" \
         "$root/tests/AgxwVmTests.c"
 
@@ -998,7 +998,7 @@ if command -v clang >/dev/null 2>&1; then
         -I "$root/legacy-cores/agx-cmdstream-core" \
         "$root/core/agxw_contract.c" \
         "$root/core/agxw_vm.c" \
-        -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" \
         "$root/core/agxw_profile.c" \
         "$root/core/agxw_context.c" \
         "$root/legacy-cores/agx-cmdstream-core/agx_cmdstream.c" \
@@ -1082,9 +1082,9 @@ if command -v clang >/dev/null 2>&1; then
         "$root/tests/AgxwCompletionTests.c"
 
     sanitize_and_run agxw-uat-backend \
-        -I "$root/core" -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" -I "$root/core" \
         "$root/core/agxw_uat_backend.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwUatBackendTests.c"
 
     sanitize_and_run agxw-scanout \
@@ -1102,8 +1102,8 @@ if command -v clang >/dev/null 2>&1; then
 
     sanitize_and_run agxw-g17-pipeline \
         -I "$root/core" \
-        -I "$root/legacy-cores/agx-uat-core" \
-        -I "$root/legacy-cores/kmd-uapi-core" \
+        -I "$root/core" \
+        -I "$root/core" \
         "$root/core/agxw_boot_common.c" \
         "$root/core/agxw_rtkit_common.c" \
         "$root/core/agxw_job_common.c" \
@@ -1125,12 +1125,12 @@ if command -v clang >/dev/null 2>&1; then
         "$root/core/agxw_agx3_translate.c" \
         "$root/core/agxw_agx3_compute.c" \
         "$root/core/agxw_kernel_uat.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwAgx3PipelineTests.c"
 
     sanitize_and_run agxw-agx3-boot-regionc \
         -I "$root/core" \
-        -I "$root/legacy-cores/agx-uat-core" \
+        -I "$root/core" \
         "$root/core/agxw_boot_common.c" \
         "$root/core/agxw_rtkit_common.c" \
         "$root/core/agxw_agx3_boot.c" \
@@ -1140,7 +1140,7 @@ if command -v clang >/dev/null 2>&1; then
         "$root/core/agxw_g18_boot.c" \
         "$root/core/agxw_g14_v27_2_boot.c" \
         "$root/core/agxw_kernel_uat.c" \
-        "$root/legacy-cores/agx-uat-core/agx_uat.c" \
+        "$root/core/agx_uat.c" \
         "$root/tests/AgxwAgx3BootRegionCTests.c"
 else
     echo "FAIL: clang is not on PATH; the $EXPECTED_SANITIZE ASan/UBSan runs cannot run" >&2

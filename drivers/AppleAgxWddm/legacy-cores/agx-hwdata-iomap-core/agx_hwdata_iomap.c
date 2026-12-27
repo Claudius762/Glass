@@ -139,7 +139,7 @@ static bool chip_mcc_banks(uint32_t chip_id, uint32_t *out_banks)
     }
 }
 
-enum ntasi_agx_iomap_status ntasi_agx_iomap_entry_count(
+static enum ntasi_agx_iomap_status ntasi_agx_iomap_entry_count(
     uint32_t fw_major, uint32_t fw_minor, uint32_t *out_count)
 {
     if (out_count == NULL)
@@ -253,7 +253,7 @@ enum ntasi_agx_iomap_status ntasi_agx_iomap_build(
     return NTASI_AGX_IOMAP_OK;
 }
 
-enum ntasi_agx_iomap_status ntasi_agx_iomap_map_request(
+static enum ntasi_agx_iomap_status ntasi_agx_iomap_map_request(
     const struct ntasi_agx_iomap_entry *entry, uint64_t *out_map_phys,
     uint64_t *out_map_size, uint64_t *out_va_offset)
 {
@@ -454,19 +454,4 @@ enum ntasi_agx_iomap_status ntasi_agx_iomap_blob_write_sram_ptr(
     iomap_write_le64(bytes + NTASI_AGX_HWDATA_B_G14X_V13_5_SGX_SRAM_PTR_OFF,
                      va);
     return NTASI_AGX_IOMAP_OK;
-}
-
-const char *ntasi_agx_iomap_status_name(enum ntasi_agx_iomap_status status)
-{
-    switch (status) {
-    case NTASI_AGX_IOMAP_OK: return "ok";
-    case NTASI_AGX_IOMAP_ERR_ARGUMENT: return "invalid-argument";
-    case NTASI_AGX_IOMAP_ERR_CHIP: return "unsupported-chip";
-    case NTASI_AGX_IOMAP_ERR_FIRMWARE: return "unsupported-firmware";
-    case NTASI_AGX_IOMAP_ERR_CAPACITY: return "insufficient-capacity";
-    case NTASI_AGX_IOMAP_ERR_BLOB_LENGTH: return "blob-too-short";
-    case NTASI_AGX_IOMAP_ERR_BLOB_ANCHOR: return "blob-anchor-mismatch";
-    case NTASI_AGX_IOMAP_ERR_BLOB_NOT_EMPTY: return "blob-not-empty";
-    }
-    return "unknown";
 }

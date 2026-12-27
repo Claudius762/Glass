@@ -339,7 +339,7 @@ def build_and_run(src, out):
            "-Wno-unused-label", "-fsanitize=address,undefined", "-g",
            "-DAPPLE_DISPLAY_DIRECT_SESSION=1", "-I" + str(CORE), "-I" + str(DISP), "-I" + str(out),
            "-I" + str(H),
-           "-I" + str(R / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"),
+           "-I" + str(R / "drivers/AppleAgxWddm/core"),
            "-o", str(out / "workflow"), str(H / "e2e.c"), str(CORE / "agxw_lifecycle.c"),
            str(CORE / "agxw_tdr_policy.c"), str(CORE / "agxw_unified_resources.c"),
            str(CORE / "agxw_unified_admission.c"), str(CORE / "agxw_unified_noprod.c")]

@@ -155,18 +155,10 @@ int ntasi_agx_event_drain_advance(
     const struct ntasi_agx_ver *version,
     struct ntasi_agx_event_channel_live *live,
     struct ntasi_agx_event_drain_transaction *transaction);
-int ntasi_agx_event_drain_rollback(
-    const struct ntasi_agx_ver *version,
-    struct ntasi_agx_event_channel_live *live,
-    struct ntasi_agx_event_drain_transaction *transaction);
 int ntasi_agx_event_drain_commit(
     struct ntasi_agx_event_drain_transaction *transaction);
 int ntasi_agx_event_drain_abort(
     struct ntasi_agx_event_drain_transaction *transaction);
-int ntasi_agx_event_drain_match_completion(
-    const struct ntasi_agx_event_drain_transaction *transaction,
-    const struct ntasi_agx_event_completion_expectation *expectation,
-    struct ntasi_agx_event_completion_match *match);
 
 /* Read-only proof for the narrow late-completion race.  `transaction` must
  * own the current interpreted TIMEOUT head.  This never advances rptr and

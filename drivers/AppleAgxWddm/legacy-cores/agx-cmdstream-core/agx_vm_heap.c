@@ -19,7 +19,7 @@ static bool align_up(uint64_t value, uint64_t alignment, uint64_t *out)
     return true;
 }
 
-int ntasi_agx_vm_heap_split(
+static int ntasi_agx_vm_heap_split(
     uint64_t kernel_start,
     uint64_t kernel_end,
     struct ntasi_agx_vm_heap_class_info
@@ -103,18 +103,6 @@ int ntasi_agx_vm_heap_set_init(struct ntasi_agx_vm_heap_set *set,
     }
     return NTASI_AGX_VM_HEAP_OK;
 }
-
-int ntasi_agx_vm_heap_class_query(
-    const struct ntasi_agx_vm_heap_set *set,
-    enum ntasi_agx_vm_heap_class heap_class,
-    struct ntasi_agx_vm_heap_class_info *out)
-{
-    if (set == NULL || out == NULL || !class_valid(heap_class))
-        return NTASI_AGX_VM_HEAP_ERR_ARGUMENT;
-    *out = set->info[(uint32_t)heap_class];
-    return NTASI_AGX_VM_HEAP_OK;
-}
-
 int ntasi_agx_vm_heap_transaction_begin(
     const struct ntasi_agx_vm_heap_set *set,
     struct ntasi_agx_vm_heap_transaction *transaction)

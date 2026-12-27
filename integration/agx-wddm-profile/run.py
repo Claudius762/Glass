@@ -41,7 +41,7 @@ def main():
         (wdk / "km/wdm.h").read_text().replace("&##_variable", "&_variable")
     )
     driver = ROOT / "drivers/AppleAgxWddm"
-    uat = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
+    uat = ROOT / "drivers/AppleAgxWddm/core"
     cflags = [
         cc,
         "--target=aarch64-pc-windows-msvc",

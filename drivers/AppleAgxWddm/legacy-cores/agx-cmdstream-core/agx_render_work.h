@@ -292,11 +292,6 @@ struct ntasi_agx_g14x_init_buffer_config {
 
 /* debug_disable_clustering models the Linux debug flag separately from the
  * UAPI NO_VERTEX_CLUSTERING bit. On T6020, measured_clusters must be 1 or 2. */
-int ntasi_agx_g14x_render_tile_info_build(
-    const struct ntasi_kmd_uapi_cmd_render *render,
-    uint32_t measured_clusters,
-    bool debug_disable_clustering,
-    struct ntasi_agx_g14x_render_tile_info *out);
 
 int ntasi_agx_render_tile_info_build(
     uint32_t gpu_generation,
@@ -314,8 +309,6 @@ size_t ntasi_agx_fragment_microsequence_size(uint32_t gpu_generation,
 size_t ntasi_agx_render_preempt_size(uint32_t gpu_generation,
                                      uint32_t measured_clusters);
 
-size_t ntasi_agx_g14x_vertex_microsequence_size(bool has_user_timestamps);
-
 int ntasi_agx_g14x_vertex_work_validate(
     const struct ntasi_agx_g14x_vertex_config *config,
     const struct ntasi_agx_g14x_vertex_buffers *buffers);
@@ -325,8 +318,6 @@ int ntasi_agx_g14x_vertex_work_validate(
 int ntasi_agx_g14x_vertex_work_init(
     const struct ntasi_agx_g14x_vertex_config *config,
     const struct ntasi_agx_g14x_vertex_buffers *buffers);
-
-size_t ntasi_agx_g14x_fragment_microsequence_size(bool has_user_timestamps);
 
 int ntasi_agx_g14x_fragment_work_validate(
     const struct ntasi_agx_g14x_fragment_config *config,

@@ -123,12 +123,6 @@ uint64_t ntasi_agx_msg_doorbell(uint16_t channel)
 {
     return ((uint64_t)0x83u << 48) | channel;
 }
-
-uint64_t ntasi_agx_msg_fwctl(void)
-{
-    return (uint64_t)0x84u << 48;
-}
-
 bool ntasi_agx_msg_is_rx_doorbell(uint64_t msg)
 {
     return msg == ((uint64_t)0x42u << 48);
@@ -148,30 +142,12 @@ uint32_t ntasi_agx_ring_next(const struct ntasi_agx_ring *r, uint32_t idx)
     return (idx + 1u) % r->count;
 }
 
-bool ntasi_agx_ring_full(const struct ntasi_agx_ring *r, uint32_t wptr, uint32_t rptr)
+static bool ntasi_agx_ring_full(const struct ntasi_agx_ring *r, uint32_t wptr, uint32_t rptr)
 {
     if (r == NULL || r->count == 0)
         return true;
     return ntasi_agx_ring_next(r, wptr) == rptr;
 }
-
-bool ntasi_agx_ring_empty(uint32_t wptr, uint32_t rptr)
-{
-    return wptr == rptr;
-}
-
-uint64_t ntasi_agx_ring_msg_off(const struct ntasi_agx_ring *r, uint32_t idx)
-{
-    if (r == NULL)
-        return 0;
-    return (uint64_t)idx * (uint64_t)r->msg_size;
-}
-
-uint64_t ntasi_agx_chanstate_off(uint32_t subchan)
-{
-    return (uint64_t)subchan * (uint64_t)NTASI_AGX_CHANSTATE_SIZE;
-}
-
 /* ---- 17-channel + FWCtl catalog ---- */
 
 int ntasi_agx_channel_geom(const struct ntasi_agx_ver *v, unsigned chan,
@@ -270,6 +246,8 @@ int ntasi_agx_pack_run_cmdqueue(const struct ntasi_agx_ver *v, uint8_t queue_typ
     return NTASI_AGX_OK;
 }
 
+static uint32_t ntasi_agx_devctrl_opcode_initialize(const struct ntasi_agx_ver *v);
+
 int ntasi_agx_pack_device_control_initialize(
     const struct ntasi_agx_ver *v, uint8_t *buf, size_t *len)
 {
@@ -288,17 +266,11 @@ int ntasi_agx_pack_device_control_initialize(
     return NTASI_AGX_OK;
 }
 
-uint32_t ntasi_agx_devctrl_opcode_initialize(const struct ntasi_agx_ver *v)
+static uint32_t ntasi_agx_devctrl_opcode_initialize(const struct ntasi_agx_ver *v)
 {
     return devctrl_shifted(v) ? 0x1au : 0x19u;
 }
-
-uint32_t ntasi_agx_devctrl_opcode_recover_channel(const struct ntasi_agx_ver *v)
-{
-    return devctrl_shifted(v) ? 0x0fu : 0x0eu;
-}
-
-uint32_t ntasi_agx_devctrl_opcode_destroy_context(const struct ntasi_agx_ver *v)
+static uint32_t ntasi_agx_devctrl_opcode_destroy_context(const struct ntasi_agx_ver *v)
 {
     return devctrl_shifted(v) ? 0x18u : 0x17u;
 }
@@ -313,7 +285,7 @@ void ntasi_agx_destroy_context_cache_flush_init(
     context->ctx_1 = 0xffu;
 }
 
-bool ntasi_agx_destroy_context_is_cache_flush(
+static bool ntasi_agx_destroy_context_is_cache_flush(
     const struct ntasi_agx_destroy_context *context)
 {
     return context != NULL && context->gpu_context_dva == 0 &&
@@ -321,7 +293,7 @@ bool ntasi_agx_destroy_context_is_cache_flush(
            context->ctx_4 == 0 && context->ctx_23 == 0;
 }
 
-int ntasi_agx_pack_device_control_destroy_context(
+static int ntasi_agx_pack_device_control_destroy_context(
     const struct ntasi_agx_ver *v,
     const struct ntasi_agx_destroy_context *context,
     uint8_t *buf, size_t *len)
@@ -503,38 +475,6 @@ int ntasi_agx_devctrl_destroy_observe(
     *acknowledged = true;
     return NTASI_AGX_OK;
 }
-
-int ntasi_agx_pack_device_control_recover_channel(
-    const struct ntasi_agx_ver *v, uint32_t pipe_type,
-    uint64_t work_queue_dva, uint32_t event_value, uint8_t *buf, size_t *len)
-{
-    size_t need;
-
-    if (v == NULL || buf == NULL || len == NULL)
-        return NTASI_AGX_ERR_ARGUMENT;
-    /*
-     * `work_queue` is a GpuWeakPointer (object.rs:168, a NonZeroU64), so zero
-     * is not a representable value. `pipe_type` is a PipeType and only
-     * Vertex/Fragment/Compute exist (fw/channels.rs:118-123). Reject both
-     * rather than letting the firmware dereference a null queue pointer or
-     * select an undefined pipe during recovery.
-     */
-    if (work_queue_dva == 0 || pipe_type > NTASI_AGX_PIPE_COMPUTE)
-        return NTASI_AGX_ERR_ARGUMENT;
-    need = wide_pipe_msg(v) ? 0x40u : 0x30u;
-    if (*len < need) {
-        *len = need;
-        return NTASI_AGX_ERR_RANGE;
-    }
-    memset(buf, 0, need);
-    put_u32le(buf, ntasi_agx_devctrl_opcode_recover_channel(v));
-    put_u32le(buf + 4, pipe_type);
-    put_u64le(buf + 8, work_queue_dva);
-    put_u32le(buf + 0x10, event_value);
-    *len = need;
-    return NTASI_AGX_OK;
-}
-
 int ntasi_agx_pack_barrier(const struct ntasi_agx_ver *v, uint64_t stamp_dva, uint32_t wait_value,
                             uint32_t event_slot, uint32_t stamp_self, uint32_t uuid,
                             uint32_t internal_barrier_type, uint8_t *buf,
@@ -571,19 +511,6 @@ int ntasi_agx_pack_barrier(const struct ntasi_agx_ver *v, uint64_t stamp_dva, ui
     *len = need;
     return NTASI_AGX_OK;
 }
-
-uint32_t ntasi_agx_microseq_end_word(void)
-{
-    return 0x40000018u;
-}
-
-uint32_t ntasi_agx_microseq_waitidle_word(uint8_t pipe)
-{
-    static const uint32_t pipe_bit[3] = {1u << 0, 1u << 8, 1u << 15}; /* Vertex, Fragment, Compute */
-    uint32_t bit = (pipe < 3u) ? pipe_bit[pipe] : 0u;
-    return 0x01u | (bit << 8);
-}
-
 unsigned ntasi_agx_event_flag_slots(const uint32_t firing[4], uint8_t slots_out[128])
 {
     unsigned n = 0;
