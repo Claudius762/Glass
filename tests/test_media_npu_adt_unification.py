@@ -945,8 +945,8 @@ class MediaNpuAdtUnificationTests(unittest.TestCase):
         self.assertIn('L"Apple Neural Engine"', ver_block)
         self.assertIn('L"Apple ANE RTKit"', ver_block)
 
-        # INF version bumped monotonically to 0.2.17.1 with generic naming
-        self.assertRegex(ane_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.17\.1\s*$")
+        # INF version bumped monotonically to 0.2.17.4 with generic naming
+        self.assertRegex(ane_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.17\.4\s*$")
         self.assertIn('ACPI\\AURAANE0', ane_inx)
         self.assertNotIn("T8142", ane_inx)
         self.assertNotIn("Apple M5", ane_inx)
@@ -966,8 +966,8 @@ class MediaNpuAdtUnificationTests(unittest.TestCase):
             or ("AppleAdtWinMapForChip" in avd_c and "AppleAdtMapBytesForChip" in adt_win_h)
         )
 
-        # Preserve KMDF 1.33, LPAC DACLs, NX runtime opt-in, and monotonic DriverVer 0.2.1.3
-        self.assertRegex(avd_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.1\.3\s*$")
+        # Preserve KMDF 1.33, LPAC DACLs, NX runtime opt-in, and monotonic DriverVer 0.2.1.6
+        self.assertRegex(avd_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.1\.6\s*$")
         self.assertIn("KmdfLibraryVersion = 1.33", avd_inx)
         self.assertIn("AvdApplyLpacDeviceDacl", avd_c)
         self.assertIn("ExInitializeDriverRuntime(DrvRtPoolNxOptIn)", avd_c)
@@ -988,8 +988,8 @@ class MediaNpuAdtUnificationTests(unittest.TestCase):
         self.assertIn("p->Pmgr0Base", init_hw)
         self.assertIn("p->PmgrSubBase", init_hw)
 
-        # Preserve KMDF 1.33, LPAC DACLs, NX runtime opt-in, and monotonic DriverVer 0.2.1.3
-        self.assertRegex(ave_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.1\.3\s*$")
+        # Preserve KMDF 1.33, LPAC DACLs, NX runtime opt-in, and monotonic DriverVer 0.2.1.6
+        self.assertRegex(ave_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.1\.6\s*$")
         self.assertIn("KmdfLibraryVersion = 1.33", ave_inx)
         self.assertIn("AveApplyLpacDeviceDacl", ave_c)
         self.assertIn("ExInitializeDriverRuntime(DrvRtPoolNxOptIn)", ave_c)
