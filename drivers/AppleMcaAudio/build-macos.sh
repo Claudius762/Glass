@@ -4,6 +4,7 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-mca-audio
+KMDF_OPT_FLAGS=(/O2)
 KMDF_MODEL=acx
 KMDF_EXTRA_INCLUDES=("$driver/../../common/adt")
 if [[ -n ${EXTRA_CFLAGS:-} ]]; then
