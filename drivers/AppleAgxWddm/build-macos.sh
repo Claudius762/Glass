@@ -206,7 +206,6 @@ sources=(
     "$driver_dir/core/agxw_g14_v27_2_job.c"
     "$driver_dir/core/agxw_g18_job.c"
     "$driver_dir/core/agxw_g16x_job.c"
-    "$driver_dir/core/agxw_agx3_mc.c"
     "$driver_dir/core/agxw_agx3_translate.c"
     "$driver_dir/core/agxw_agx3_compute.c"
     "$driver_dir/core/agxw_agx3_refusal.c"
