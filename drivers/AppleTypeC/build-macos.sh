@@ -5,8 +5,9 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-typec
+KMDF_OPT_FLAGS=(/O2 /Z7)
 KMDF_INTEGRITY_CHECK=1
-KMDF_SIGN=1
+KMDF_SIGN=optional
 KMDF_SIGN_NAME="Aurora AppleTypeC Driver"
 KMDF_EXTRA_LDFLAGS=(/merge:_guard_check_icall_=.rdata /merge:_guard_dispatch_icall_=.rdata)
 KMDF_DEFER_FINISH=1

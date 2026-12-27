@@ -7,7 +7,7 @@ source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-isp
 KMDF_MODEL=wdm
 KMDF_INTEGRITY_CHECK=1
-KMDF_SIGN=1
+KMDF_SIGN=optional
 KMDF_SIGN_NAME="Aurora AppleIsp Driver"
 KMDF_EXTRA_REQUIRED=(
     "$wdk_lib/ks.lib" "$wdk_lib/ksguid.lib"

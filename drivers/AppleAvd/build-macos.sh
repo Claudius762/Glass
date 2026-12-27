@@ -5,8 +5,9 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-avd
+KMDF_OPT_FLAGS=(/O2 /Z7)
 KMDF_INTEGRITY_CHECK=1
-KMDF_SIGN=1
+KMDF_SIGN=required
 KMDF_SIGN_NAME="Aurora AppleAvd Driver"
 KMDF_EXTRA_REQUIRED=("$wdk_lib/wdmsec.lib")
 KMDF_EXTRA_INCLUDES=("$project_dir/common/adt" "$driver/../ApplePmgr" "$driver/../AppleDart")

@@ -46,11 +46,12 @@ aurora_kmdf_init() {
     KMDF_GUARD_CF=/guard:cf
     KMDF_GEN_REGS_ONLY=1
     KMDF_INTEGRITY_CHECK=0
-    KMDF_SIGN=0
+    KMDF_SIGN=none
     KMDF_SIGN_NAME=
     KMDF_DRIVERVER_PREFIX=
     KMDF_DEFER_FINISH=0
-    typeset -ga KMDF_OPT_FLAGS=(/O2 /Z7)
+    # Keep optimization and debug info opt-in, as in the individual builds.
+    typeset -ga KMDF_OPT_FLAGS=()
     typeset -ga KMDF_WARN_FLAGS=(/W4 /WX)
     typeset -ga KMDF_CLI_WARN_FLAGS=(/W4 /WX)
     typeset -ga KMDF_CLI_EXTRA_INCLUDES=()
@@ -132,6 +133,24 @@ aurora_kmdf_setup_compile_args() {
 aurora_kmdf_compile_and_link() {
     local name=$1
     shift
+    local link_out=$out/$name.sys
+    case $KMDF_SIGN in
+        none) ;;
+        required|optional)
+            # A failed rebuild must not leave a previous package looking current.
+            rm -f "$out/$name.sys" "$out/SHA256SUMS.txt"
+            if [[ -f "$certs/OEM_Test_Cert_2017.pfx" ]] && command -v osslsigncode >/dev/null 2>&1; then
+                link_out=$out/$name.unsigned.sys
+                KMDF_EXTRA_REQUIRED+=("$certs/OEM_Intermediate_Cert_2017.cer")
+            elif [[ $KMDF_SIGN == required ]]; then
+                print -u2 "$name requires osslsigncode and OEM_Test_Cert_2017.pfx for test signing"
+                exit 2
+            else
+                print -u2 "warning: building $name unsigned without a test certificate or osslsigncode"
+            fi
+            ;;
+        *) print -u2 "invalid KMDF_SIGN setting: $KMDF_SIGN"; exit 2 ;;
+    esac
     aurora_kmdf_prepare_shim
     aurora_kmdf_setup_compile_args
 
@@ -147,8 +166,6 @@ aurora_kmdf_compile_and_link() {
     if [[ -z $entry ]]; then
         [[ $KMDF_MODEL == wdm ]] && entry=DriverEntry || entry=FxDriverEntry
     fi
-    local link_out=$out/$name.sys
-    (( KMDF_SIGN )) && link_out=$out/$name.unsigned.sys
 
     local -a ldflags=(
         /driver /machine:arm64 /subsystem:native,10.0 /osversion:10.0
@@ -172,21 +189,19 @@ aurora_kmdf_compile_and_link() {
 
     "$linker" "${ldflags[@]}" "/out:$link_out" "/pdb:$out/$name.pdb" "${objects[@]}" "${libs[@]}"
 
-    if (( KMDF_SIGN )); then
-        rm -f "$out/$name.sys"
-        if [[ -f "$certs/OEM_Test_Cert_2017.pfx" ]] && command -v osslsigncode >/dev/null 2>&1; then
-            osslsigncode sign \
-                -pkcs12 "$certs/OEM_Test_Cert_2017.pfx" \
-                -pass "" \
-                -ac "$certs/OEM_Intermediate_Cert_2017.cer" \
-                -h sha256 \
-                -n "${KMDF_SIGN_NAME:-Aurora $name Driver}" \
-                -in "$link_out" \
-                -out "$out/$name.sys"
-            rm -f "$link_out"
-        else
-            mv "$link_out" "$out/$name.sys"
+    if [[ $link_out != "$out/$name.sys" ]]; then
+        if ! osslsigncode sign \
+            -pkcs12 "$certs/OEM_Test_Cert_2017.pfx" \
+            -pass "" \
+            -ac "$certs/OEM_Intermediate_Cert_2017.cer" \
+            -h sha256 \
+            -n "${KMDF_SIGN_NAME:-Aurora $name Driver}" \
+            -in "$link_out" \
+            -out "$out/$name.sys"; then
+            rm -f "$out/$name.sys"
+            exit 2
         fi
+        rm -f "$link_out"
     fi
 }
 
