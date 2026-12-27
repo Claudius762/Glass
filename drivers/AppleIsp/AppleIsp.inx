@@ -29,7 +29,7 @@ Signature = "$WINDOWS NT$"
 Class = Camera
 ClassGuid = {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}
 Provider = %ProviderName%
-DriverVer = 12/26/2026,0.3.37.0
+DriverVer = 12/28/2026,0.3.38.0
 CatalogFile = AppleIsp.cat
 PnpLockdown = 1
 
@@ -65,7 +65,8 @@ AuroraCameraMft.dll ;effects
 ; The camera plug-in with the noise filter and automatic framing.  The Windows
 ; camera service loads it for the camera that names it in CameraDeviceMftClsid.
 ; build-macos.sh leaves out every line that ends in ";effects" when it builds
-; the package without the plug-in.
+; the package without the plug-in, and every line that ends in ";plain" when it
+; builds the one with it.
 [AppleIsp_Install.NT.COM] ;effects
 AddComServer = AuroraCameraMft,, AuroraCameraMft.ComServer ;effects
 
@@ -94,11 +95,18 @@ AddInterface = %KSCATEGORY_VIDEO_CAMERA%, %DeskViewReference%, AppleIsp.DeskView
 
 [AppleIsp.Interface]
 AddReg = AppleIsp.Interface.AddReg
+DelReg = AppleIsp.Interface.DelReg ;plain
 
 [AppleIsp.Interface.AddReg]
 HKR,, FriendlyName, , %AppleIsp.PinDesc%
 HKR,, CLSID, , %ProxyVCap.CLSID%
 HKR,, CameraDeviceMftClsid, , %AuroraCameraMft.CLSID% ;effects
+
+; An update keeps what an older package wrote for the camera.  Without this the
+; camera service still looks for the plug-in after it was taken out, and no
+; program can open the camera (REGDB_E_CLASSNOTREG).
+[AppleIsp.Interface.DelReg] ;plain
+HKR,, CameraDeviceMftClsid ;plain
 
 [AppleIsp.DeskView.Interface]
 AddReg = AppleIsp.DeskView.Interface.AddReg

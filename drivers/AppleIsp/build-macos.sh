@@ -170,10 +170,10 @@ plugin=()
 if [[ $effects == 1 ]]; then
     zsh "$driver/effects/build-macos.sh" "$out"
     plugin=("$out/AuroraCameraMft.dll")
-    sed 's/ *;effects$//; s/\$ARCH\$/arm64/g' "$driver/AppleIsp.inx" > "$out/AppleIsp.inf"
+    sed '/;plain$/d; s/ *;effects$//; s/\$ARCH\$/arm64/g' "$driver/AppleIsp.inx" > "$out/AppleIsp.inf"
 else
     print "without the camera plug-in (noise filter, automatic framing)"
-    sed '/;effects$/d; s/\$ARCH\$/arm64/g' "$driver/AppleIsp.inx" > "$out/AppleIsp.inf"
+    sed '/;effects$/d; s/ *;plain$//; s/\$ARCH\$/arm64/g' "$driver/AppleIsp.inx" > "$out/AppleIsp.inf"
 fi
 headers=$("$readobj" --file-headers --coff-imports "$out/AppleIsp.sys")
 [[ $headers == *IMAGE_FILE_MACHINE_ARM64* && $headers == *"Name: ks.sys"* ]] || {

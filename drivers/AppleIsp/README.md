@@ -62,6 +62,12 @@ The plug-in needs llvm-mingw (`AURORA_LLVM_MINGW_BIN`). Without it, or with
 `AURORA_CAMERA_EFFECTS=0`, `build-macos.sh` builds the package without it; that
 package is also the way back if the plug-in makes trouble.
 
+Windows remembers the plug-in for the camera when its package is removed or an
+older one is installed, and then no program can open the camera
+(`0x80040154`). The package without the plug-in deletes that setting. A package
+from before the plug-in does not: install the one without the plug-in first, or
+uninstall the camera in Device Manager and scan for new hardware.
+
 `camera-mft-test.exe [DLL folder] [portrait.gray WIDTH HEIGHT]` plays the camera
 and the camera service: setup, switches, format changes, stop, shutdown, time
 per picture, and with a portrait (8-bit grey, raw) whether the view follows it.
