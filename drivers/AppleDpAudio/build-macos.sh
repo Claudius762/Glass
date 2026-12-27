@@ -12,7 +12,7 @@ KMDF_EXTRA_INCLUDES=(
     "$project_dir/common/dcp"
     "$project_dir/drivers/AppleDcp"
     "$project_dir/drivers/AppleRtkit"
-    "$project_dir/drivers/AppleSio"
+    "$project_dir/common/sio"
 )
 
 aurora_kmdf_build_driver AppleDpAudio "$driver/AppleDpAudio.inx" \
@@ -23,5 +23,5 @@ aurora_kmdf_build_driver AppleDpAudio "$driver/AppleDpAudio.inx" \
     "$project_dir/drivers/AppleRtkit/AppleAscCore.c" \
     "$project_dir/drivers/AppleRtkit/AppleRtkitCore.c" \
     "$project_dir/drivers/AppleRtkit/AppleRtkitRuntimeCore.c" \
-    "$project_dir/drivers/AppleSio/AppleSioCore.c" \
-    "$project_dir/drivers/AppleSio/AppleSioDmaCore.c"
+    "$project_dir/common/sio/AppleSioCore.c" \
+    "$project_dir/common/sio/AppleSioDmaCore.c"

@@ -26,7 +26,7 @@ aurora_kmdf_build_driver AppleAopAudio "$driver/AppleAopAudio.inx" \
     "$driver/AppleAopHw.c" \
     "$driver/AppleAopAcx.c" \
     "$driver/AppleAopAudio.c" \
-    "$driver/../AppleI2c/AppleI2cCore.c" \
+    "$project_dir/common/i2c/AppleI2cCore.c" \
     "$driver/../AppleRtkit/AppleAscCore.c" \
     "$driver/../AppleRtkit/AppleRtkitCore.c" \
     "$driver/../AppleMcaAudio/AppleAdmacCore.c" \

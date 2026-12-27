@@ -23,12 +23,21 @@ run_suite() {
 }
 
 for test_script in \
+    "$repo_root"/common/*/tests/run-host-tests.sh \
     "$repo_root"/drivers/Apple*/tests/run-host-tests.sh \
     "$repo_root"/drivers/AuroraUasp/tests/run-host-tests.sh
 do
     [ -f "$test_script" ] || continue
-    driver=${test_script#"$repo_root"/drivers/}
-    driver=${driver%%/*}
+    case "$test_script" in
+        "$repo_root"/common/*)
+            driver=common/${test_script#"$repo_root"/common/}
+            driver=${driver%/tests/run-host-tests.sh}
+            ;;
+        *)
+            driver=${test_script#"$repo_root"/drivers/}
+            driver=${driver%%/*}
+            ;;
+    esac
     run_suite "$driver" sh "$test_script"
 done
 
