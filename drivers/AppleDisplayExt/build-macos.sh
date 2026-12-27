@@ -5,6 +5,7 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-display-ext
+KMDF_OPT_FLAGS=(/O2 /Z7)
 KMDF_WARN_FLAGS=(/W3)
 KMDF_GUARD_CF=
 KMDF_INTEGRITY_CHECK=1
