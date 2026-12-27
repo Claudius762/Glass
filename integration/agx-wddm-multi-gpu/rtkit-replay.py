@@ -13,8 +13,6 @@ CORE = HERE.parents[1] / "drivers/AppleAgxWddm/core"
 
 
 def main():
-    legacy = CORE.parent / "legacy-cores"
-    includes = [CORE, legacy / "agx-uat-core", legacy / "kmd-uapi-core"]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     out = parser.parse_args().output.resolve()
@@ -41,14 +39,13 @@ def main():
 
     sources.extend(CORE / name for name in (
         "agxw_agx3_boot.c", "agxw_g18_boot.c", "agxw_boot_common.c",
-        "agxw_rtkit_common.c", "agxw_agx3_graph.c", "agxw_kernel_uat.c",
+        "agxw_rtkit_common.c", "agxw_agx3_graph.c", "agxw_kernel_uat.c", "agx_uat.c",
     ))
-    sources.append(legacy / "agx-uat-core/agx_uat.c")
     binary = out / "replay"
     command = [
         "clang", "-std=c11", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-        *(f"-I{d}" for d in includes), *map(str, sources), "-o", str(binary),
+        "-I", str(CORE), *map(str, sources), "-o", str(binary),
     ]
     with (out / "build.log").open("w") as log:
         build = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
@@ -57,8 +54,7 @@ def main():
         with (out / "run.log").open("w") as log:
             status = subprocess.run([binary], stdout=log, stderr=subprocess.STDOUT).returncode
 
-    headers = [h for d in includes for h in d.glob("*.h")]
-    inputs = [*sources, Path(__file__).resolve(), *headers, *CORE.glob("agxw_*_boot.c")]
+    inputs = [*sources, Path(__file__).resolve(), *CORE.glob("*.h"), *CORE.glob("agxw_*_boot.c")]
     files = [*inputs, *(f for f in out.iterdir() if f.is_file())]
     receipt = {
         "result": "failed" if status else "passed",

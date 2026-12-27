@@ -54,7 +54,6 @@ struct ntasi_agx_buffer_counter_txn {
 
 void ntasi_agx_buffer_counter_txn_init(
     struct ntasi_agx_buffer_counter_txn *txn);
-uint32_t ntasi_agx_buffer_counter_read(const uint8_t *counter);
 int ntasi_agx_buffer_counter_stage(
     uint8_t *counter, size_t size, uint32_t render_count,
     struct ntasi_agx_buffer_counter_txn *txn);

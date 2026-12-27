@@ -114,8 +114,6 @@ struct ntasi_agx_heap_backing_request {
     bool cached;
 };
 
-int ntasi_agx_heap_class_query(enum ntasi_agx_heap_class heap_class,
-                               struct ntasi_agx_heap_class_info *out);
 int ntasi_agx_heap_set_init(
     struct ntasi_agx_heap_set *set,
     const struct ntasi_agx_heap_runtime_starts *starts);
@@ -161,9 +159,6 @@ int ntasi_agx_heap_transaction_discard_unobserved(
     struct ntasi_agx_heap_transaction *transaction);
 /* Retires one published object from a compact copied allocation record.
  * This is the completion-ledger counterpart to whole-transaction retire. */
-int ntasi_agx_heap_allocation_retire(
-    struct ntasi_agx_heap_set *set,
-    const struct ntasi_agx_heap_transaction_allocation *allocation);
 
 int ntasi_agx_heap_garbage_snapshot(
     const struct ntasi_agx_heap_set *set,

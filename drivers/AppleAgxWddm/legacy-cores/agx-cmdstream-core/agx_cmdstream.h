@@ -84,7 +84,6 @@ uint64_t ntasi_agx_msg_init(uint64_t initdata_dva);
 uint64_t ntasi_agx_msg_doorbell(uint16_t channel);
 
 /* FWCtl doorbell: msg = 0x84<<48. agx/__init__.py:28-29; gpu.rs:103. */
-uint64_t ntasi_agx_msg_fwctl(void);
 
 /* RX doorbell test: msg == 0x42<<48 exactly (low 48 bits must be zero).
  * agx/__init__.py:20-22 (EventMsg UNK=bits47:0=Constant(0)); gpu.rs:108,365. */
@@ -110,13 +109,10 @@ uint32_t ntasi_agx_ring_next(const struct ntasi_agx_ring *r, uint32_t idx);
 
 /* TX: ring full iff next_wptr == rptr. channel.rs:153-155. A NULL/zero-count
  * ring reports full (fail closed: nothing should be enqueued into it). */
-bool ntasi_agx_ring_full(const struct ntasi_agx_ring *r, uint32_t wptr, uint32_t rptr);
 
 /* RX: ring empty iff wptr == rptr. channel.rs:78. */
-bool ntasi_agx_ring_empty(uint32_t wptr, uint32_t rptr);
 
 /* Byte offset of ring entry `idx`: idx * msg_size. channels.py:528-534. */
-uint64_t ntasi_agx_ring_msg_off(const struct ntasi_agx_ring *r, uint32_t idx);
 
 /* Channel state block offsets (channels.py:487-491; fw/channels.rs:15-22). */
 #define NTASI_AGX_CHANSTATE_RPTR 0x00u
@@ -129,7 +125,6 @@ uint64_t ntasi_agx_ring_msg_off(const struct ntasi_agx_ring *r, uint32_t idx);
 
 /* Offset of channel state block `subchan` within a state-block array:
  * subchan * NTASI_AGX_CHANSTATE_SIZE. channels.py:522. */
-uint64_t ntasi_agx_chanstate_off(uint32_t subchan);
 
 /* --------------------------------------------------------------------
  * 17-channel catalog (channels.py:454-485; fw/channels.rs:125-153,245-344)
@@ -212,9 +207,6 @@ int ntasi_agx_pack_device_control_initialize(
 
 /* The DeviceControl opcodes this driver emits, exposed so a caller (and a
  * regression test) can pin them without re-deriving the variant list. */
-uint32_t ntasi_agx_devctrl_opcode_initialize(const struct ntasi_agx_ver *v);
-uint32_t ntasi_agx_devctrl_opcode_recover_channel(const struct ntasi_agx_ver *v);
-uint32_t ntasi_agx_devctrl_opcode_destroy_context(const struct ntasi_agx_ver *v);
 
 /*
  * DeviceControlMsg::DestroyContext. Asahi sends this synchronously when a
@@ -251,13 +243,6 @@ struct ntasi_agx_destroy_context {
  */
 void ntasi_agx_destroy_context_cache_flush_init(
     struct ntasi_agx_destroy_context *context);
-bool ntasi_agx_destroy_context_is_cache_flush(
-    const struct ntasi_agx_destroy_context *context);
-
-int ntasi_agx_pack_device_control_destroy_context(
-    const struct ntasi_agx_ver *v,
-    const struct ntasi_agx_destroy_context *context,
-    uint8_t *buf, size_t *len);
 
 /*
  * Retained DestroyContext publication transaction. The caller supplies the
@@ -335,9 +320,6 @@ int ntasi_agx_devctrl_destroy_observe(
  * NOTE: unlike Fault/Timeout, Asahi does NOT run the halt/resume handshake for
  * a ChannelError -- it only sends this message and rings the DevCtrl doorbell.
  */
-int ntasi_agx_pack_device_control_recover_channel(
-    const struct ntasi_agx_ver *v, uint32_t pipe_type,
-    uint64_t work_queue_dva, uint32_t event_value, uint8_t *buf, size_t *len);
 
 /*
  * WorkCommandBarrier (cmdqueue.py:9-27) — golden bytes VERIFIED at
@@ -367,7 +349,6 @@ int ntasi_agx_pack_barrier(const struct ntasi_agx_ver *v, uint64_t stamp_dva, ui
 /* End/RetireStamp microsequence op header word: OpCode::RetireStamp (0x18)
  * | 0x40000000 == 0x40000018. microsequence.py:897-909 (EndCmd magic=0x18,
  * flags=0x40 at byte 3); fw/microseq.rs:21-24,64-71,103. */
-uint32_t ntasi_agx_microseq_end_word(void);
 
 /*
  * WaitForIdle microsequence op header word for `pipe`
@@ -376,7 +357,6 @@ uint32_t ntasi_agx_microseq_end_word(void);
  * Compute=1<<15 (fw/microseq.rs:37-40,64-71,111). An out-of-range `pipe`
  * yields pipe_bit=0 (fails closed rather than indexing out of bounds).
  */
-uint32_t ntasi_agx_microseq_waitidle_word(uint8_t pipe);
 
 /*
  * Decode a 128-slot Event-channel Flag firing bitmap (four little-endian u32

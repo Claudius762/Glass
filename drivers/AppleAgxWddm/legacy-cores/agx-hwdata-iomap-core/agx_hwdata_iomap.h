@@ -225,8 +225,6 @@ struct ntasi_agx_iomap_entry {
  * verified matrix. `beta` distinguishes 13.5b4 from 13.5 release only where
  * m1n1 does; pass false when unknown, which selects the conservative bucket.
  */
-enum ntasi_agx_iomap_status ntasi_agx_iomap_entry_count(
-    uint32_t fw_major, uint32_t fw_minor, uint32_t *out_count);
 
 /*
  * Build the table for `chip_id` (0x6020 / 0x6021 / 0x6022) into `out`.
@@ -259,9 +257,6 @@ enum ntasi_agx_iomap_status ntasi_agx_iomap_build(
  * of the mapping, so it is not reproduced here; the mapped length is
  * identical.
  */
-enum ntasi_agx_iomap_status ntasi_agx_iomap_map_request(
-    const struct ntasi_agx_iomap_entry *entry, uint64_t *out_map_phys,
-    uint64_t *out_map_size, uint64_t *out_va_offset);
 
 /*
  * Per-bank mapping request. For bank_count == 1 entries, bank 0 is exactly
@@ -322,6 +317,5 @@ enum ntasi_agx_iomap_status ntasi_agx_iomap_blob_write_sram_ptr(
     void *blob, size_t blob_len, uint64_t va);
 
 /* Human-readable status, for logs. Never NULL. */
-const char *ntasi_agx_iomap_status_name(enum ntasi_agx_iomap_status status);
 
 #endif /* NTASI_AGX_HWDATA_IOMAP_H */

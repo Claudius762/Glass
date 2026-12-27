@@ -57,7 +57,6 @@
 /* Extract the target/actual 4-bit power-state fields from a PS-reg snapshot. */
 uint8_t apple_pmgr_ps_target(uint32_t reg);
 uint8_t apple_pmgr_ps_actual(uint32_t reg);
-uint8_t apple_pmgr_ps_min(uint32_t reg);
 
 /*
  * The value m1n1 writes to request `target_mode`, given the current register
@@ -73,10 +72,7 @@ uint32_t apple_pmgr_set_mode_value(uint32_t old, uint8_t target_mode);
  * PS_RESET, AUTO_ENABLE, WAS_* and TARGET before the first write, then sets
  * AUTO_ENABLE in a distinct final write when requested.
  */
-uint32_t apple_pmgr_linux_set_mode_value(uint32_t old, uint8_t target_mode);
-uint32_t apple_pmgr_linux_auto_enable_value(uint32_t programmed);
 /* Exact regmap_update_bits(FLAGS | PS_MIN, FIELD_PREP(PS_MIN, min)). */
-uint32_t apple_pmgr_linux_set_min_value(uint32_t old, uint8_t minimum_mode);
 
 /* True once the device has settled into `target_mode` (PS_ACTUAL == target). */
 bool apple_pmgr_mode_reached(uint32_t reg, uint8_t target_mode);
@@ -86,26 +82,6 @@ bool apple_pmgr_was_clkgated(uint32_t reg);
 bool apple_pmgr_was_pwrgated(uint32_t reg);
 bool apple_pmgr_dev_disabled(uint32_t reg);
 bool apple_pmgr_parent_off(uint32_t reg);
-
-/*
- * Reversible PMGR transition planner.
- *
- * The planner separates the source-pinned register calculation from the
- * platform mutation that performs the MMIO write.  PREPARED and WRITE_READY
- * are deliberately mutation-free and can be cancelled exactly.  A platform
- * binding must call apple_pmgr_transition_mark_written() only after its live
- * write succeeds, then feed bounded readbacks to transition_observe().
- *
- * No function in this API reads or writes MMIO, sleeps, or invokes firmware.
- */
-enum apple_pmgr_transition_phase {
-    APPLE_PMGR_TRANSITION_EMPTY = 0,
-    APPLE_PMGR_TRANSITION_PREPARED,
-    APPLE_PMGR_TRANSITION_WRITE_READY,
-    APPLE_PMGR_TRANSITION_POLLING,
-    APPLE_PMGR_TRANSITION_SETTLED,
-    APPLE_PMGR_TRANSITION_FAILED,
-};
 
 enum apple_pmgr_transition_result {
     APPLE_PMGR_TRANSITION_OK = 0,
@@ -117,39 +93,6 @@ enum apple_pmgr_transition_result {
     APPLE_PMGR_TRANSITION_IO = -5,
     APPLE_PMGR_TRANSITION_RECOVERY_REQUIRED = -6,
 };
-
-struct apple_pmgr_transition {
-    enum apple_pmgr_transition_phase phase;
-    uint8_t target_mode;
-    uint8_t original_mode;
-    uint16_t reserved;
-    uint32_t original_snapshot;
-    uint32_t write_value;
-    uint32_t observations;
-};
-
-/* Prepare a typed ACTIVE/CLKGATE/PWRGATE request without a register read. */
-int apple_pmgr_transition_prepare(struct apple_pmgr_transition *transition,
-                                  uint8_t target_mode);
-
-/* Bind the first live snapshot and calculate the exact m1n1 write value. */
-int apple_pmgr_transition_bind_snapshot(
-    struct apple_pmgr_transition *transition, uint32_t snapshot);
-
-/* Record a platform-confirmed successful write; this API does not write it. */
-int apple_pmgr_transition_mark_written(
-    struct apple_pmgr_transition *transition);
-
-/* Observe one poll sample, enforcing APPLE_PMGR_POLL_TIMEOUT exactly. */
-int apple_pmgr_transition_observe(struct apple_pmgr_transition *transition,
-                                  uint32_t snapshot);
-
-/* Cancel only a mutation-free transition and restore the exact empty state. */
-int apple_pmgr_transition_cancel(struct apple_pmgr_transition *transition);
-
-/* True only while exact cancellation is still possible without hardware I/O. */
-bool apple_pmgr_transition_is_reversible(
-    const struct apple_pmgr_transition *transition);
 
 /* T6020 GPU PMGR dependency roles from downstream t6020-j414s.dts. */
 enum apple_pmgr_gpu_domain {
@@ -268,8 +211,6 @@ struct apple_pmgr_gpu_trace {
  * as RECOVERY_REQUIRED and may not be retried blindly.
  */
 
-int apple_pmgr_gpu_power_up(const struct apple_pmgr_gpu_io *io,
-                            struct apple_pmgr_gpu_power *power);
 /* Identical, and additionally fills `trace` (may be NULL). */
 int apple_pmgr_gpu_power_up_traced(const struct apple_pmgr_gpu_io *io,
                                    struct apple_pmgr_gpu_power *power,
@@ -279,8 +220,6 @@ int apple_pmgr_gpu_power_up_traced(const struct apple_pmgr_gpu_io *io,
 int apple_pmgr_gpu_enable_auto(const struct apple_pmgr_gpu_io *io,
                                struct apple_pmgr_gpu_power *power);
 int apple_pmgr_gpu_power_commit(struct apple_pmgr_gpu_power *power);
-int apple_pmgr_gpu_power_abort(const struct apple_pmgr_gpu_io *io,
-                               struct apple_pmgr_gpu_power *power);
 /*
  * Reconcile software state with a domain that is ALREADY powered.
  *

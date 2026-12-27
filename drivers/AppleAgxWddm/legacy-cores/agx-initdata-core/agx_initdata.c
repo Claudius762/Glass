@@ -36,7 +36,7 @@ const struct ntasi_agx_initdata_ver ntasi_agx_initdata_ver_g14x_v13_5 = {
 };
 
 /* UatLevelInfo.__init__, initdata.py:2104-2113. */
-void ntasi_agx_initdata_uat_level_info_make(struct ntasi_agx_initdata_uat_level_info *out,
+static void ntasi_agx_initdata_uat_level_info_make(struct ntasi_agx_initdata_uat_level_info *out,
                                              uint8_t index_shift, uint16_t num_entries,
                                              uint64_t phys_mask)
 {
@@ -55,28 +55,6 @@ void ntasi_agx_initdata_uat_level_info_make(struct ntasi_agx_initdata_uat_level_
 }
 
 /* R_FAULT_INFO, hw/agx.py:15-24. */
-void ntasi_agx_fault_info_decode(uint64_t reg, struct ntasi_agx_fault_info_reg *out)
-{
-    if (out == NULL)
-        return;
-
-    out->addr = (reg >> 30) & 0x3ffffffffull; /* bits 63:30, 34 bits */
-    out->sideband = (uint8_t)((reg >> 23) & 0x7fu);   /* bits 29:23 */
-    out->context = (uint8_t)((reg >> 17) & 0x3fu);    /* bits 22:17 */
-    out->unit = (uint8_t)((reg >> 9) & 0xffu);        /* bits 16:9 */
-    out->level = (uint8_t)((reg >> 7) & 0x3u);         /* bits 8:7 */
-    out->unk_5 = (uint8_t)((reg >> 5) & 0x3u);          /* bits 6:5 */
-    out->read = ((reg >> 4) & 0x1u) != 0;                /* bit 4 */
-
-    uint8_t reason_raw = (uint8_t)((reg >> 1) & 0x7u); /* bits 3:1 */
-    out->reason_raw = reason_raw;
-    out->reason = (reason_raw <= NTASI_AGX_FAULT_REASON_UNK)
-                      ? (enum ntasi_agx_fault_reason)reason_raw
-                      : NTASI_AGX_FAULT_REASON_UNK;
-
-    out->faulted = (reg & 0x1u) != 0; /* bit 0 */
-}
-
 static bool ntasi_agx_initdata_address_valid(uint64_t address)
 {
     return address != 0 && (address & UINT64_C(7)) == 0;
@@ -203,17 +181,6 @@ int ntasi_agx_initdata_g14x_v13_5_work_stats_addresses(
     memcpy(work_stats, next, sizeof(next));
     return NTASI_AGX_INITDATA_G14X_V13_5_OK;
 }
-
-int ntasi_agx_initdata_g14x_v13_5_calibration_sizes_validate(
-    size_t hwdata_a_size, size_t hwdata_b_size, size_t globals_size)
-{
-    if (hwdata_a_size != NTASI_AGX_INITDATA_G14X_V13_5_HWDATA_A_SIZE ||
-        hwdata_b_size != NTASI_AGX_INITDATA_G14X_V13_5_HWDATA_B_SIZE ||
-        globals_size != NTASI_AGX_INITDATA_G14X_V13_5_GLOBALS_SIZE)
-        return NTASI_AGX_INITDATA_G14X_V13_5_ERR_SIZE;
-    return NTASI_AGX_INITDATA_G14X_V13_5_OK;
-}
-
 static bool ntasi_agx_initdata_blob_has_data(const uint8_t *blob,
                                               size_t size)
 {
@@ -223,29 +190,6 @@ static bool ntasi_agx_initdata_blob_has_data(const uint8_t *blob,
     }
     return false;
 }
-
-int ntasi_agx_initdata_g14x_v13_5_calibration_blobs_validate(
-    const void *hwdata_a, size_t hwdata_a_size,
-    const void *hwdata_b, size_t hwdata_b_size,
-    const void *globals, size_t globals_size)
-{
-    int rc = ntasi_agx_initdata_g14x_v13_5_calibration_sizes_validate(
-        hwdata_a_size, hwdata_b_size, globals_size);
-
-    if (rc != NTASI_AGX_INITDATA_G14X_V13_5_OK)
-        return rc;
-    if (hwdata_a == NULL || hwdata_b == NULL || globals == NULL)
-        return NTASI_AGX_INITDATA_G14X_V13_5_ERR_ARGUMENT;
-    if (!ntasi_agx_initdata_blob_has_data((const uint8_t *)hwdata_a,
-                                          hwdata_a_size) ||
-        !ntasi_agx_initdata_blob_has_data((const uint8_t *)hwdata_b,
-                                          hwdata_b_size) ||
-        !ntasi_agx_initdata_blob_has_data((const uint8_t *)globals,
-                                          globals_size))
-        return NTASI_AGX_INITDATA_G14X_V13_5_ERR_SIZE;
-    return NTASI_AGX_INITDATA_G14X_V13_5_OK;
-}
-
 /* --------------------------------------------------------------------
  * The preboot handoff stamp: identify the blobs, do not merely detect them.
  * -------------------------------------------------------------------- */
@@ -256,7 +200,7 @@ typedef char ntasi_agx_handoff_stamp_size_check
          ? 1
          : -1];
 
-uint32_t ntasi_agx_initdata_handoff_crc32(const void *data, size_t length)
+static uint32_t ntasi_agx_initdata_handoff_crc32(const void *data, size_t length)
 {
     const uint8_t *bytes = (const uint8_t *)data;
     uint32_t crc = 0xffffffffu;
@@ -274,7 +218,7 @@ uint32_t ntasi_agx_initdata_handoff_crc32(const void *data, size_t length)
     return ~crc;
 }
 
-size_t ntasi_agx_initdata_handoff_stamp_offset(size_t map_size,
+static size_t ntasi_agx_initdata_handoff_stamp_offset(size_t map_size,
                                                 size_t payload_size)
 {
     size_t offset;
@@ -860,7 +804,6 @@ int ntasi_agx_initdata_g14x_v13_5_plan_addresses(
     return NTASI_AGX_INITDATA_G14X_V13_5_OK;
 }
 
-
 int ntasi_agx_initdata_g13_v13_5_build(
     struct ntasi_agx_initdata_root_verstamped *root,
     struct ntasi_agx_initdata_region_b *runtime_pointers,
@@ -975,75 +918,6 @@ int ntasi_agx_initdata_g13_v13_5_stats_frag_init(void *buffer,
            &minus_one, sizeof(minus_one));
     return NTASI_AGX_INITDATA_G13_V13_5_OK;
 }
-
-int ntasi_agx_initdata_g13_v13_5_work_stats_addresses(
-    const struct ntasi_agx_initdata_g13_v13_5_addresses *addresses,
-    uint64_t work_stats[3])
-{
-    uint64_t next[3];
-
-    if (addresses == NULL || work_stats == NULL ||
-        addresses->stats_vtx == 0u || addresses->stats_frag == 0u ||
-        addresses->stats_comp == 0u ||
-        (addresses->stats_vtx & 7u) != 0u ||
-        (addresses->stats_frag & 7u) != 0u ||
-        (addresses->stats_comp & 7u) != 0u ||
-        addresses->stats_vtx >
-            UINT64_MAX -
-                NTASI_AGX_INITDATA_G13_V13_5_WORK_STATS_VTX_OFFSET ||
-        addresses->stats_frag >
-            UINT64_MAX -
-                NTASI_AGX_INITDATA_G13_V13_5_WORK_STATS_FRAG_OFFSET)
-        return NTASI_AGX_INITDATA_G13_V13_5_ERR_ADDRESS;
-
-    next[0] = addresses->stats_vtx +
-        NTASI_AGX_INITDATA_G13_V13_5_WORK_STATS_VTX_OFFSET;
-    next[1] = addresses->stats_frag +
-        NTASI_AGX_INITDATA_G13_V13_5_WORK_STATS_FRAG_OFFSET;
-    next[2] = addresses->stats_comp +
-        NTASI_AGX_INITDATA_G13_V13_5_WORK_STATS_COMP_OFFSET;
-    memcpy(work_stats, next, sizeof(next));
-    return NTASI_AGX_INITDATA_G13_V13_5_OK;
-}
-
-int ntasi_agx_initdata_g13_v13_5_calibration_sizes_validate(
-    size_t hwdata_a_size, size_t hwdata_b_size, size_t globals_size)
-{
-    if (hwdata_a_size != NTASI_AGX_INITDATA_G13_V13_5_HWDATA_A_SIZE ||
-        hwdata_b_size != NTASI_AGX_INITDATA_G13_V13_5_HWDATA_B_SIZE ||
-        globals_size != NTASI_AGX_INITDATA_G13_V13_5_GLOBALS_SIZE)
-        return NTASI_AGX_INITDATA_G13_V13_5_ERR_SIZE;
-    return NTASI_AGX_INITDATA_G13_V13_5_OK;
-}
-
-int ntasi_agx_initdata_g13_v13_5_calibration_blobs_validate(
-    const void *hwdata_a, size_t hwdata_a_size,
-    const void *hwdata_b, size_t hwdata_b_size,
-    const void *globals, size_t globals_size)
-{
-    int rc = ntasi_agx_initdata_g13_v13_5_calibration_sizes_validate(
-        hwdata_a_size, hwdata_b_size, globals_size);
-
-    if (rc != NTASI_AGX_INITDATA_G13_V13_5_OK)
-        return rc;
-    if (hwdata_a == NULL || hwdata_b == NULL || globals == NULL)
-        return NTASI_AGX_INITDATA_G13_V13_5_ERR_ARGUMENT;
-    if (!ntasi_agx_initdata_blob_has_data((const uint8_t *)hwdata_a,
-                                          hwdata_a_size) ||
-        !ntasi_agx_initdata_blob_has_data((const uint8_t *)hwdata_b,
-                                          hwdata_b_size) ||
-        !ntasi_agx_initdata_blob_has_data((const uint8_t *)globals,
-                                          globals_size))
-        return NTASI_AGX_INITDATA_G13_V13_5_ERR_SIZE;
-    return NTASI_AGX_INITDATA_G13_V13_5_OK;
-}
-
-int ntasi_agx_initdata_g13_v13_5_channel_layout_make(
-    struct ntasi_agx_initdata_g14x_v13_5_channel_layout *layout)
-{
-    return ntasi_agx_initdata_g14x_v13_5_channel_layout_make(layout);
-}
-
 int ntasi_agx_initdata_g13_v13_5_channels_publish(
     struct ntasi_agx_initdata_region_b *runtime_pointers,
     struct ntasi_agx_initdata_fw_status *fw_status,

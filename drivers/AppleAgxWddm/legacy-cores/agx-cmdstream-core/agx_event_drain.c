@@ -359,34 +359,6 @@ int ntasi_agx_event_drain_advance(
     transaction->state = NTASI_AGX_EVENT_DRAIN_ADVANCED;
     return NTASI_AGX_EVENT_DRAIN_OK;
 }
-
-int ntasi_agx_event_drain_rollback(
-    const struct ntasi_agx_ver *version,
-    struct ntasi_agx_event_channel_live *live,
-    struct ntasi_agx_event_drain_transaction *transaction)
-{
-    struct ntasi_agx_ring geometry;
-    uint32_t current_wptr;
-    int rc = validate_identity(version, live, transaction,
-                               NTASI_AGX_EVENT_DRAIN_ADVANCED, &geometry);
-
-    if (rc != NTASI_AGX_EVENT_DRAIN_OK)
-        return rc;
-    rc = validate_pending_image(live, transaction, &geometry,
-                                transaction->after_rptr, false,
-                                &current_wptr);
-    if (rc != NTASI_AGX_EVENT_DRAIN_OK)
-        return rc;
-    if (transaction->published_wptr >= geometry.count ||
-        current_wptr != transaction->published_wptr)
-        return NTASI_AGX_EVENT_DRAIN_ERR_STALE;
-    store_u32le(live->state.data + NTASI_AGX_CHANSTATE_RPTR,
-                transaction->before_rptr);
-    transaction->published_wptr = 0;
-    transaction->state = NTASI_AGX_EVENT_DRAIN_INTERPRETED;
-    return NTASI_AGX_EVENT_DRAIN_OK;
-}
-
 int ntasi_agx_event_drain_commit(
     struct ntasi_agx_event_drain_transaction *transaction)
 {
@@ -407,59 +379,6 @@ int ntasi_agx_event_drain_abort(
     memset(transaction, 0, sizeof(*transaction));
     return NTASI_AGX_EVENT_DRAIN_OK;
 }
-
-int ntasi_agx_event_drain_match_completion(
-    const struct ntasi_agx_event_drain_transaction *transaction,
-    const struct ntasi_agx_event_completion_expectation *expectation,
-    struct ntasi_agx_event_completion_match *match)
-{
-    struct ntasi_agx_event_completion_match next;
-
-    if (transaction == NULL || expectation == NULL || match == NULL)
-        return NTASI_AGX_EVENT_DRAIN_ERR_ARGUMENT;
-    if (transaction->state != NTASI_AGX_EVENT_DRAIN_INTERPRETED &&
-        transaction->state != NTASI_AGX_EVENT_DRAIN_ADVANCED)
-        return NTASI_AGX_EVENT_DRAIN_ERR_STATE;
-    if (expectation->token == 0 || expectation->queue_id == 0 ||
-        expectation->queue_id > NTASI_AGX_QUEUE_MAX_LOGICAL ||
-        expectation->queue_generation == 0 ||
-        expectation->event_slot >= NTASI_AGX_EVENT_SLOT_COUNT ||
-        expectation->reserved[0] != 0 || expectation->reserved[1] != 0 ||
-        expectation->reserved[2] != 0)
-        return NTASI_AGX_EVENT_DRAIN_ERR_ARGUMENT;
-    memset(&next, 0, sizeof(next));
-    next.token = expectation->token;
-    next.queue_id = expectation->queue_id;
-    next.queue_generation = expectation->queue_generation;
-    next.target_stamp = expectation->target_stamp;
-    next.event_slot = expectation->event_slot;
-    if (transaction->result.kind == NTASI_AGX_EVENT_FLAG) {
-        uint32_t count = transaction->result.fired_count;
-
-        if (count > NTASI_AGX_EVENT_DRAIN_MAX_FIRED)
-            return NTASI_AGX_EVENT_DRAIN_ERR_TAMPER;
-        for (uint32_t i = 0; i < count; i++) {
-            uint8_t slot = transaction->result.fired_slot[i];
-
-            if (slot >= NTASI_AGX_EVENT_SLOT_COUNT ||
-                (i != 0 && slot <= transaction->result.fired_slot[i - 1u]))
-                return NTASI_AGX_EVENT_DRAIN_ERR_TAMPER;
-            if (slot == expectation->event_slot) {
-                next.fired = 1;
-                next.observed_stamp =
-                    transaction->result.observed_stamp[i];
-                next.reached = ntasi_agx_stamp_reached(
-                                   next.observed_stamp,
-                                   expectation->target_stamp)
-                                   ? 1u
-                                   : 0u;
-            }
-        }
-    }
-    *match = next;
-    return NTASI_AGX_EVENT_DRAIN_OK;
-}
-
 int ntasi_agx_event_drain_probe_timeout_sequence(
     const struct ntasi_agx_ver *version,
     const struct ntasi_agx_event_channel_live *live,

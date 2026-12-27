@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "agx_notifier_threshold.h"
 
-
-
 static uint64_t get_u64le(const uint8_t *p)
 {
     return (uint64_t)p[0] | ((uint64_t)p[1] << 8) | ((uint64_t)p[2] << 16) |
@@ -33,12 +31,6 @@ void ntasi_agx_notifier_threshold_txn_init(
     txn->raised = 0;
     txn->amount = 0;
 }
-
-uint64_t ntasi_agx_notifier_threshold_read(const uint8_t *threshold)
-{
-    return threshold == NULL ? 0 : get_u64le(threshold);
-}
-
 int ntasi_agx_notifier_threshold_raise(
     uint8_t *threshold, size_t size, uint32_t count,
     struct ntasi_agx_notifier_threshold_txn *txn)

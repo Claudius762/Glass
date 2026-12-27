@@ -87,9 +87,6 @@ int ntasi_agx_operation_commit(
 int ntasi_agx_operation_release(
     uint64_t token, const struct ntasi_agx_operation_platform *platform,
     struct ntasi_agx_operation_transaction *transaction);
-bool ntasi_agx_operation_has_ownership(
-    uint64_t token,
-    const struct ntasi_agx_operation_transaction *transaction);
 bool ntasi_agx_operation_is_released(
     uint64_t token,
     const struct ntasi_agx_operation_transaction *transaction);

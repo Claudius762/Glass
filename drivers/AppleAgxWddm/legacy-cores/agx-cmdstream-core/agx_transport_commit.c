@@ -122,18 +122,6 @@ int ntasi_agx_operation_release(
     transaction->state = NTASI_AGX_OPERATION_RELEASED;
     return NTASI_AGX_TRANSPORT_OK;
 }
-
-bool ntasi_agx_operation_has_ownership(
-    uint64_t token,
-    const struct ntasi_agx_operation_transaction *transaction)
-{
-    if (validate_operation(token, transaction) != NTASI_AGX_TRANSPORT_OK)
-        return false;
-    return transaction->state == NTASI_AGX_OPERATION_OWNED ||
-           transaction->state == NTASI_AGX_OPERATION_KICKED ||
-           transaction->state == NTASI_AGX_OPERATION_FAILED;
-}
-
 bool ntasi_agx_operation_is_released(
     uint64_t token,
     const struct ntasi_agx_operation_transaction *transaction)

@@ -231,7 +231,7 @@ bool ntasi_agx_uat_pte_valid_page(uint64_t pte);
  * NTASI_AGX_UAT_PERM_* above, including the UNKNOWN sentinel for uat.py's own
  * "-?" entry at uat.py:101). Both read OS/AP/UXN/PXN straight out of `pte`. */
 uint8_t ntasi_agx_uat_perm_gpu(uint64_t pte);           /* uat.py:107-116 */
-uint8_t ntasi_agx_uat_perm_fw(uint64_t pte, bool gl);   /* uat.py:86-105 */
+   /* uat.py:86-105 */
 
 /*
  * TTBR/TTBAT. ttbr_encode/ttbat_off return their value directly (no status --

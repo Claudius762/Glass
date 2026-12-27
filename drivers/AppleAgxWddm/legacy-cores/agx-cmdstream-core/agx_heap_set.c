@@ -22,16 +22,6 @@ static bool class_valid(enum ntasi_agx_heap_class heap_class)
     return heap_class >= NTASI_AGX_HEAP_PRIVATE &&
            heap_class < NTASI_AGX_HEAP_CLASS_COUNT;
 }
-
-int ntasi_agx_heap_class_query(enum ntasi_agx_heap_class heap_class,
-                               struct ntasi_agx_heap_class_info *out)
-{
-    if (!class_valid(heap_class) || out == NULL)
-        return NTASI_AGX_HEAP_SET_ERR_ARGUMENT;
-    *out = class_info[(uint32_t)heap_class];
-    return NTASI_AGX_HEAP_SET_OK;
-}
-
 int ntasi_agx_heap_set_init(
     struct ntasi_agx_heap_set *set,
     const struct ntasi_agx_heap_runtime_starts *starts)
@@ -319,36 +309,6 @@ int ntasi_agx_heap_transaction_discard_unobserved(
     transaction->state = NTASI_AGX_HEAP_TX_RETIRED;
     return NTASI_AGX_HEAP_SET_OK;
 }
-
-int ntasi_agx_heap_allocation_retire(
-    struct ntasi_agx_heap_set *set,
-    const struct ntasi_agx_heap_transaction_allocation *allocation)
-{
-    struct ntasi_agx_heap_allocation actual;
-    enum ntasi_agx_heap_node_state state;
-    uint32_t class_index;
-
-    if (set == NULL || allocation == NULL || allocation->reserved != 0 ||
-        !class_valid((enum ntasi_agx_heap_class)allocation->heap_class))
-        return NTASI_AGX_HEAP_SET_ERR_ARGUMENT;
-    class_index = allocation->heap_class;
-    if (ntasi_agx_heap_lookup(&set->heaps[class_index],
-                              allocation->allocation.token, &actual,
-                              &state) != NTASI_AGX_HEAP_OK)
-        return NTASI_AGX_HEAP_SET_ERR_HEAP;
-    if (state != NTASI_AGX_HEAP_NODE_PUBLISHED ||
-        actual.dva != allocation->allocation.dva ||
-        actual.size != allocation->allocation.size ||
-        actual.real_size != allocation->allocation.real_size ||
-        actual.block != allocation->allocation.block)
-        return NTASI_AGX_HEAP_SET_ERR_STATE;
-    if (ntasi_agx_heap_retire(&set->heaps[class_index],
-                              allocation->allocation.token) !=
-        NTASI_AGX_HEAP_OK)
-        return NTASI_AGX_HEAP_SET_ERR_HEAP;
-    return NTASI_AGX_HEAP_SET_OK;
-}
-
 int ntasi_agx_heap_garbage_snapshot(
     const struct ntasi_agx_heap_set *set,
     struct ntasi_agx_heap_garbage_snapshot *out)

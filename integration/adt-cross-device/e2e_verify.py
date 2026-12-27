@@ -397,7 +397,7 @@ def main() -> int:
             "-fsanitize=address,undefined",
             f"-I{GLASS_ROOT / 'common/adt'}",
             f"-I{GLASS_ROOT / 'drivers/AppleAgxWddm/core'}",
-            f"-I{GLASS_ROOT / 'drivers/AppleAgxWddm/legacy-cores/agx-uat-core'}",
+            f"-I{GLASS_ROOT / 'drivers/AppleAgxWddm/core'}",
             f"-I{GLASS_ROOT / 'drivers/AppleDart'}",
             f"-I{GLASS_ROOT / 'common/display'}",
             f"-I{GLASS_ROOT / 'drivers/AppleTypeC'}",

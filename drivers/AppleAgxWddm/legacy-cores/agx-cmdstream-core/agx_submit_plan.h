@@ -8,7 +8,7 @@
  * queue/{render,compute}.rs without allocating firmware WorkCommands.
  */
 
-#include "../kmd-uapi-core/kmd_uapi.h"
+#include "../../core/kmd_uapi.h"
 
 #include <stdbool.h>
 #include <stddef.h>

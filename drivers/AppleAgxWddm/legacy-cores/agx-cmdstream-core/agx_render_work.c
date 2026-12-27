@@ -274,18 +274,6 @@ int ntasi_agx_render_tile_info_build(
     *out = result;
     return NTASI_AGX_RENDER_WORK_OK;
 }
-
-int ntasi_agx_g14x_render_tile_info_build(
-    const struct ntasi_kmd_uapi_cmd_render *render,
-    uint32_t measured_clusters,
-    bool debug_disable_clustering,
-    struct ntasi_agx_g14x_render_tile_info *out)
-{
-    return ntasi_agx_render_tile_info_build(
-        NTASI_AGX_GPU_GENERATION_DEFAULT, render, measured_clusters,
-        debug_disable_clustering, out);
-}
-
 size_t ntasi_agx_vertex_work_size(uint32_t gpu_generation)
 {
     return is_g13(gpu_generation) ? NTASI_AGX_G13_VERTEX_WORK_SIZE :
@@ -297,6 +285,9 @@ size_t ntasi_agx_fragment_work_size(uint32_t gpu_generation)
     return is_g13(gpu_generation) ? NTASI_AGX_G13_FRAGMENT_WORK_SIZE :
                                     NTASI_AGX_G14X_FRAGMENT_WORK_SIZE;
 }
+
+static size_t ntasi_agx_g14x_vertex_microsequence_size(bool has_user_timestamps);
+static size_t ntasi_agx_g14x_fragment_microsequence_size(bool has_user_timestamps);
 
 size_t ntasi_agx_vertex_microsequence_size(uint32_t gpu_generation,
                                            bool has_user_timestamps)
@@ -316,7 +307,7 @@ size_t ntasi_agx_fragment_microsequence_size(uint32_t gpu_generation,
     return ntasi_agx_g14x_fragment_microsequence_size(has_user_timestamps);
 }
 
-size_t ntasi_agx_g14x_vertex_microsequence_size(bool has_user_timestamps)
+static size_t ntasi_agx_g14x_vertex_microsequence_size(bool has_user_timestamps)
 {
     return has_user_timestamps ? NTASI_AGX_G14X_VERTEX_MICROSEQ_TS_SIZE :
                                  NTASI_AGX_G14X_VERTEX_MICROSEQ_SIZE;
@@ -585,7 +576,6 @@ static size_t put_microsequence(
     op += 4;
     return (size_t)(op - start);
 }
-
 
 static void put_vertex_timestamp_g13(
     uint8_t *op, const struct ntasi_agx_g14x_vertex_config *config, bool start)
@@ -1000,7 +990,7 @@ int ntasi_agx_g14x_vertex_work_init(
 #define FRG_START_SIZE 0x1b4u
 #define FRG_FINALIZE_SIZE 0x0b4u
 
-size_t ntasi_agx_g14x_fragment_microsequence_size(bool has_user_timestamps)
+static size_t ntasi_agx_g14x_fragment_microsequence_size(bool has_user_timestamps)
 {
     return has_user_timestamps ? NTASI_AGX_G14X_FRAGMENT_MICROSEQ_TS_SIZE :
                                  NTASI_AGX_G14X_FRAGMENT_MICROSEQ_SIZE;
@@ -1242,7 +1232,6 @@ static void put_eot_program(uint8_t *p, uint32_t rsrc_spec, uint32_t usc)
     put_u32le(p + 0x0c, rsrc_spec);
     put_u32le(p + 0x14, usc);
 }
-
 
 static void put_fragment_timestamp_g13(
     uint8_t *op, const struct ntasi_agx_g14x_fragment_config *config,

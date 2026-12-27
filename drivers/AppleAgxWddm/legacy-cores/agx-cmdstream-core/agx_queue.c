@@ -44,25 +44,6 @@ static struct ntasi_agx_queue_record *get_record(struct ntasi_agx_queue_store *s
     return NULL;
 }
 
-static const struct ntasi_agx_queue_record *get_record_const(
-    const struct ntasi_agx_queue_store *store, uint64_t token,
-    uint32_t *index_out)
-{
-    uint32_t i;
-
-    if (store == NULL || token == 0)
-        return NULL;
-    for (i = 0; i < NTASI_AGX_QUEUE_MAX_SUBMISSIONS; i++) {
-        if (store->records[i].state != NTASI_AGX_QUEUE_RECORD_FREE &&
-            store->records[i].token == token) {
-            if (index_out != NULL)
-                *index_out = i;
-            return &store->records[i];
-        }
-    }
-    return NULL;
-}
-
 static uint32_t ring_advance(uint32_t start, uint32_t count, uint32_t ring_count)
 {
     return (uint32_t)(((uint64_t)start + (uint64_t)count) % ring_count);
@@ -294,39 +275,6 @@ int ntasi_agx_queue_destroy_blockers(
         *out_pending_events = events;
     return NTASI_AGX_QUEUE_OK;
 }
-
-int ntasi_agx_queue_recover(struct ntasi_agx_queue_store *store, uint32_t queue_id,
-                            uint32_t *out_generation)
-{
-    struct ntasi_agx_queue_state *queue = get_queue(store, queue_id);
-    uint32_t generation;
-    uint32_t ring_count;
-    uint32_t pipe;
-
-    if (queue == NULL || out_generation == NULL)
-        return queue == NULL ? NTASI_AGX_QUEUE_ERR_NOT_FOUND : NTASI_AGX_QUEUE_ERR_ARGUMENT;
-    if (!queue->faulted)
-        return NTASI_AGX_QUEUE_ERR_BAD_STATE;
-    if (queue->prepared_record != NTASI_AGX_QUEUE_NO_RECORD || queue->live_records != 0)
-        return NTASI_AGX_QUEUE_ERR_BUSY;
-
-    ring_count = queue->pipes[0].ring_count;
-    generation = queue->generation + 1u;
-    if (generation == 0)
-        generation = 1;
-    memset(queue, 0, sizeof(*queue));
-    queue->in_use = true;
-    queue->generation = generation;
-    queue->prepared_record = NTASI_AGX_QUEUE_NO_RECORD;
-    for (pipe = 0; pipe < NTASI_AGX_QUEUE_PIPE_COUNT; pipe++) {
-        queue->pipes[pipe].ring_count = ring_count;
-        queue->pipes[pipe].event_slot = NTASI_AGX_QUEUE_NO_SLOT;
-        queue->pipes[pipe].is_new = true;
-    }
-    *out_generation = generation;
-    return NTASI_AGX_QUEUE_OK;
-}
-
 int ntasi_agx_queue_resume_after_halt(
     struct ntasi_agx_queue_store *store, uint32_t queue_id)
 {
@@ -586,41 +534,6 @@ int ntasi_agx_queue_unarm_retained(struct ntasi_agx_queue_store *store,
     record->state = NTASI_AGX_QUEUE_RECORD_PREPARED;
     return NTASI_AGX_QUEUE_OK;
 }
-
-int ntasi_agx_queue_validate_prepared_outputs(
-    const struct ntasi_agx_queue_store *store, uint64_t token,
-    const struct ntasi_agx_queue_sync *out_syncs, uint32_t out_sync_count)
-{
-    const struct ntasi_agx_queue_record *record;
-    const struct ntasi_agx_queue_state *queue;
-    uint32_t record_index;
-    uint32_t i;
-
-    if (store == NULL || out_sync_count > NTASI_AGX_QUEUE_MAX_OUT_SYNCS ||
-        (out_sync_count != 0 && out_syncs == NULL))
-        return NTASI_AGX_QUEUE_ERR_ARGUMENT;
-    record = get_record_const(store, token, &record_index);
-    if (record == NULL)
-        return NTASI_AGX_QUEUE_ERR_NOT_FOUND;
-    if (record->state != NTASI_AGX_QUEUE_RECORD_PREPARED)
-        return NTASI_AGX_QUEUE_ERR_BAD_STATE;
-    queue = get_queue_const(store, record->queue_id);
-    if (queue == NULL || queue->generation != record->queue_generation ||
-        queue->prepared_record != record_index)
-        return NTASI_AGX_QUEUE_ERR_STALE;
-    if (queue->faulted)
-        return NTASI_AGX_QUEUE_ERR_FAULTED;
-    if (record->out_sync_count != out_sync_count)
-        return NTASI_AGX_QUEUE_ERR_ARGUMENT;
-    for (i = 0; i < out_sync_count; i++) {
-        if (record->out_syncs[i].kind != out_syncs[i].kind ||
-            record->out_syncs[i].handle != out_syncs[i].handle ||
-            record->out_syncs[i].point != out_syncs[i].point)
-            return NTASI_AGX_QUEUE_ERR_ARGUMENT;
-    }
-    return NTASI_AGX_QUEUE_OK;
-}
-
 int ntasi_agx_queue_abort(struct ntasi_agx_queue_store *store, uint64_t token)
 {
     struct ntasi_agx_queue_record *record;
