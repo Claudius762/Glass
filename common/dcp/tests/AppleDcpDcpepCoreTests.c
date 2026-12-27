@@ -121,7 +121,7 @@ static void test_init_complete(void)
 
 static void test_msg_word(void)
 {
-    /* drivers/AppleDcp/README.md SS5.4: LEN=16, OFF=0, CTX=CMD(2), ACK=0. */
+    /* common/dcp/README.md SS5.4: LEN=16, OFF=0, CTX=CMD(2), ACK=0. */
     uint64_t call = asi_dcpep_msg(ASI_DCPEP_CTX_CMD, false, 0, 16);
     check(call == 0x0000001000000202ull, "dcpep msg worked vector 0x0000001000000202");
 
@@ -344,7 +344,7 @@ static void test_call_hdr(void)
 
 static void test_stride_math(void)
 {
-    /* drivers/AppleDcp/README.md SS5.4: call_stride(0,4) == 0x40. */
+    /* common/dcp/README.md SS5.4: call_stride(0,4) == 0x40. */
     check(asi_dcpep_call_data_size(0, 4) == 16, "call_data_size(0,4) == 16 worked vector");
     check(asi_dcpep_call_stride(0, 4) == 0x40u, "call_stride(0,4) == 0x40 worked vector");
 
@@ -366,7 +366,7 @@ static void test_call_pack(void)
     uint8_t out[64];
     uint32_t data_size = 0;
 
-    /* drivers/AppleDcp/README.md SS5.4 worked vector. */
+    /* common/dcp/README.md SS5.4 worked vector. */
     check(asi_dcpep_call_pack("A000", NULL, 0, 4, out, sizeof(out), &data_size) == ASI_DCPEP_OK,
           "call_pack A000 ok");
     uint8_t want[12] = {0x30, 0x30, 0x30, 0x41, 0, 0, 0, 0, 4, 0, 0, 0};
