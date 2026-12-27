@@ -138,7 +138,7 @@ aurora_kmdf_compile_and_link() {
         none) ;;
         required|optional)
             # A failed rebuild must not leave a previous package looking current.
-            rm -f "$out/$name.sys" "$out/SHA256SUMS.txt"
+            rm -f "$out/$name.sys" "$out/$name.unsigned.sys" "$out/SHA256SUMS.txt"
             if [[ -f "$certs/OEM_Test_Cert_2017.pfx" ]] && command -v osslsigncode >/dev/null 2>&1; then
                 link_out=$out/$name.unsigned.sys
                 KMDF_EXTRA_REQUIRED+=("$certs/OEM_Intermediate_Cert_2017.cer")
@@ -198,7 +198,7 @@ aurora_kmdf_compile_and_link() {
             -n "${KMDF_SIGN_NAME:-Aurora $name Driver}" \
             -in "$link_out" \
             -out "$out/$name.sys"; then
-            rm -f "$out/$name.sys"
+            rm -f "$out/$name.sys" "$link_out"
             exit 2
         fi
         rm -f "$link_out"

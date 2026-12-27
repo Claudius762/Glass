@@ -7,7 +7,11 @@ source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-isp
 KMDF_MODEL=wdm
 KMDF_INTEGRITY_CHECK=1
+# The ISP development build may run without a key. With a key, require signing.
 KMDF_SIGN=optional
+if [[ -f "$certs/OEM_Test_Cert_2017.pfx" ]]; then
+    KMDF_SIGN=required
+fi
 KMDF_SIGN_NAME="Aurora AppleIsp Driver"
 KMDF_EXTRA_REQUIRED=(
     "$wdk_lib/ks.lib" "$wdk_lib/ksguid.lib"
