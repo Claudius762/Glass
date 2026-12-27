@@ -14,7 +14,7 @@
 #include <intrin.h>
 #include <stdint.h>
 
-#include "AppleAdtCore.h"
+#include "AppleAdtWin.h"
 #include "AppleCpuFreqCore.h"
 #include "AppleCpuFreqPepIoctl.h"
 #include "AppleSocSleepGateCore.h"
@@ -347,43 +347,21 @@ EntryTraceDone(ULONG Phase, NTSTATUS Status)
     return Status;
 }
 
-static uint64_t
-ReadAuraAdtPa(VOID)
-{
-#if defined(_M_ARM64)
-    uint64_t mmfr0 = (uint64_t)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 7, 0));
-    return AppleAdtAuraEl2PaFromMmfr0(mmfr0);
-#else
-    return APPLE_ADT_AURA_EL2_PA;
-#endif
-}
-
 static const APPLE_CPUFREQ_SOC_PROFILE *
 DetectSocProfileFromAdt(VOID)
 {
-    PHYSICAL_ADDRESS pa;
-    const uint8_t *adt;
+    APPLE_ADT_WIN_MAP adt;
     uint32_t chipId;
-    uint32_t fullSize;
     bool resolved;
-    uint64_t adtPa = ReadAuraAdtPa();
 
-    pa.QuadPart = (LONGLONG)adtPa;
-    adt = (const uint8_t *)MmMapIoSpaceEx(pa, APPLE_ADT_PROBE_BYTES, PAGE_READONLY);
-    if (adt == NULL)
-        return NULL;
-
-    chipId = AppleAdtDetectChipId(adt, APPLE_ADT_PROBE_BYTES);
-    MmUnmapIoSpace((PVOID)adt, APPLE_ADT_PROBE_BYTES);
+    chipId = AppleAdtWinDetectChipId();
     if (chipId == 0u)
         return NULL;
 
-    fullSize = AppleAdtMapBytesForChip(chipId);
-    adt = (const uint8_t *)MmMapIoSpaceEx(pa, fullSize, PAGE_READONLY);
-    if (adt != NULL) {
-        resolved = AppleCpuFreqResolveProfileFromAdt(chipId, adt, fullSize,
+    if (AppleAdtWinMapForChip(chipId, &adt)) {
+        resolved = AppleCpuFreqResolveProfileFromAdt(chipId, adt.Bytes, adt.Size,
                                                      &gResolvedProfile);
-        MmUnmapIoSpace((PVOID)adt, fullSize);
+        AppleAdtWinUnmap(&adt);
     } else {
         resolved = AppleCpuFreqResolveProfileFromAdt(chipId, NULL, 0u,
                                                      &gResolvedProfile);
@@ -434,24 +412,16 @@ LpmAdtCallback(const char *const *Path, const uint32_t *PathLen, uint32_t Depth,
 static VOID
 ReadLowPowerParamsFromAdt(ULONG *OutMhz, ULONG *OutTargetMw)
 {
-    PHYSICAL_ADDRESS pa;
-    const uint8_t *adt;
-    uint32_t bytes;
+    APPLE_ADT_WIN_MAP adt;
     LPM_ADT_QUERY q;
 
     RtlZeroMemory(&q, sizeof(q));
     *OutMhz = 0u;
     *OutTargetMw = 0u;
-    bytes = AppleAdtMapBytesForChip(gProfile->ChipId);
-    {
-        uint64_t adtPa = ReadAuraAdtPa();
-        pa.QuadPart = (LONGLONG)adtPa;
-    }
-    adt = (const uint8_t *)MmMapIoSpaceEx(pa, bytes, PAGE_READONLY);
-    if (adt == NULL)
+    if (!AppleAdtWinMapForChip(gProfile->ChipId, &adt))
         return;
-    (VOID)AppleAdtWalkProps(adt, bytes, LpmAdtCallback, &q);
-    MmUnmapIoSpace((PVOID)adt, bytes);
+    (VOID)AppleAdtWalkProps(adt.Bytes, adt.Size, LpmAdtCallback, &q);
+    AppleAdtWinUnmap(&adt);
     if (q.Mhz >= 300u && q.Mhz < 100000u)
         *OutMhz = (ULONG)q.Mhz;
     if (q.TargetMw >= 1000u && q.TargetMw <= 100000u)
@@ -2228,26 +2198,15 @@ SocGateAdtCallback(const char *const *Path, const uint32_t *PathLen, uint32_t De
 static uint64_t
 SocGateAdtPresent(VOID)
 {
-    PHYSICAL_ADDRESS pa;
-    const uint8_t *adt;
-    uint32_t bytes;
+    APPLE_ADT_WIN_MAP adt;
     uint64_t present = 0;
-#if defined(_M_ARM64)
-    uint64_t mmfr0 = (uint64_t)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 7, 0));
-    uint64_t adtPa = AppleAdtAuraEl2PaFromMmfr0(mmfr0);
-#else
-    uint64_t adtPa = APPLE_ADT_AURA_EL2_PA;
-#endif
 
     if (gProfile == NULL)
         return 0;
-    bytes = AppleAdtMapBytesForChip(gProfile->ChipId);
-    pa.QuadPart = (LONGLONG)adtPa;
-    adt = (const uint8_t *)MmMapIoSpaceEx(pa, bytes, PAGE_READONLY);
-    if (adt == NULL)
+    if (!AppleAdtWinMapForChip(gProfile->ChipId, &adt))
         return 0;
-    (VOID)AppleAdtWalkProps(adt, bytes, SocGateAdtCallback, &present);
-    MmUnmapIoSpace((PVOID)adt, bytes);
+    (VOID)AppleAdtWalkProps(adt.Bytes, adt.Size, SocGateAdtCallback, &present);
+    AppleAdtWinUnmap(&adt);
     return present;
 }
 

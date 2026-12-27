@@ -17,7 +17,7 @@
 #include "AppleNvme.h"
 #include "AppleNvmeTelemetry.h"
 #include "../../include/AppleSocSleepGate.h"
-#include "../../common/adt/AppleAdtCore.h"
+#include "../../common/adt/AppleAdtWin.h"
 
 #include <ntddstor.h>
 #include <ntddscsi.h>
@@ -216,19 +216,7 @@ static uint32_t
 DetectLiveAdtChipId(void)
 {
 #if defined(_M_ARM64)
-    PHYSICAL_ADDRESS adtPhys;
-    uint64_t mmfr0 = (uint64_t)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 7, 0));
-    const uint8_t *probe;
-    uint32_t chipId;
-
-    adtPhys.QuadPart = (LONGLONG)AppleAdtAuraEl2PaFromMmfr0(mmfr0);
-    probe = (const uint8_t *)MmMapIoSpaceEx(adtPhys, APPLE_ADT_PROBE_BYTES,
-                                            PAGE_READONLY);
-    if (probe == NULL)
-        return 0u;
-    chipId = AppleAdtDetectChipId(probe, APPLE_ADT_PROBE_BYTES);
-    MmUnmapIoSpace((PVOID)probe, APPLE_ADT_PROBE_BYTES);
-    return chipId;
+    return AppleAdtWinDetectChipId();
 #else
     return 0u;
 #endif

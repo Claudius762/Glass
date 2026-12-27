@@ -955,12 +955,16 @@ class MediaNpuAdtUnificationTests(unittest.TestCase):
     def test_apple_avd_live_adt_overrides_and_inf_contract(self) -> None:
         avd_c = (REPO / "drivers/AppleAvd/AppleAvd.c").read_text(encoding="utf-8")
         avd_inx = (REPO / "drivers/AppleAvd/AppleAvd.inx").read_text(encoding="utf-8")
+        adt_win_h = (REPO / "common/adt/AppleAdtWin.h").read_text(encoding="utf-8")
 
         self.assertIn('#include "AppleAvdAdt.h"', avd_c)
         self.assertIn("AppleAvdAdtSupportedSoc", avd_c)
         self.assertIn("AppleAvdAdtQueryMmio", avd_c)
         self.assertIn("AppleAvdAdtApplyOverrides", avd_c)
-        self.assertIn("AppleAdtMapBytesForChip", avd_c)
+        self.assertTrue(
+            "AppleAdtMapBytesForChip" in avd_c
+            or ("AppleAdtWinMapForChip" in avd_c and "AppleAdtMapBytesForChip" in adt_win_h)
+        )
 
         # Preserve KMDF 1.33, LPAC DACLs, NX runtime opt-in, and monotonic DriverVer 0.2.1.0
         self.assertRegex(avd_inx, r"(?m)^DriverVer\s*=\s*\d{2}/\d{2}/\d{4},0\.2\.1\.0\s*$")

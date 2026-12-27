@@ -13,7 +13,7 @@
  */
 
 #include "AppleTypeC.h"
-#include "../../common/adt/AppleAdtCore.h"
+#include "../../common/adt/AppleAdtWin.h"
 #include "AppleTypeCDpT8142.h"
 #include "AppleTypeCT6050Phy.h"
 #include "../AppleUsb4/AppleUsb4Ioctl.h"
@@ -618,31 +618,13 @@ FindHandoffHwDesc(
 static void
 ApplyLiveAdtOverlayTypec(APPLE_TYPEC_SOC_PROFILE *Prof, BOOLEAN OverlayUsbPorts)
 {
-    PHYSICAL_ADDRESS adtPhys;
-    uint64_t mmfr0 = (uint64_t)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 7, 0));
-    uint64_t adtPa = AppleAdtAuraEl2PaFromMmfr0(mmfr0);
-    const uint8_t *probe;
-    const uint8_t *full;
-    uint32_t chipId;
-    uint32_t mapBytes;
+    APPLE_ADT_WIN_MAP full;
     APPLE_ADT_USB_TOPOLOGY topo;
 
-    adtPhys.QuadPart = (LONGLONG)adtPa;
-    probe = (const uint8_t *)MmMapIoSpaceEx(adtPhys, APPLE_ADT_PROBE_BYTES, PAGE_READONLY);
-    if (probe == NULL) {
+    if (!AppleAdtWinMapLive(&full)) {
         return;
     }
-    chipId = AppleAdtDetectChipId(probe, APPLE_ADT_PROBE_BYTES);
-    MmUnmapIoSpace((PVOID)probe, APPLE_ADT_PROBE_BYTES);
-    if (chipId == 0u) {
-        return;
-    }
-    mapBytes = AppleAdtMapBytesForChip(chipId);
-    full = (const uint8_t *)MmMapIoSpaceEx(adtPhys, mapBytes, PAGE_READONLY);
-    if (full == NULL) {
-        return;
-    }
-    if (AppleAdtQueryUsbTopology(full, mapBytes, &topo)) {
+    if (AppleAdtQueryUsbTopology(full.Bytes, full.Size, &topo)) {
         if (OverlayUsbPorts) {
             if (topo.SpmiBusCount == 1u || topo.SpmiBusCount == 2u) {
                 Prof->SpmiBusCount = (uint8_t)topo.SpmiBusCount;
@@ -670,7 +652,7 @@ ApplyLiveAdtOverlayTypec(APPLE_TYPEC_SOC_PROFILE *Prof, BOOLEAN OverlayUsbPorts)
             Prof->MagSafeHpmUsid = topo.MagSafeHpmUsid;
         }
     }
-    MmUnmapIoSpace((PVOID)full, mapBytes);
+    AppleAdtWinUnmap(&full);
 }
 
 static __forceinline volatile uint8_t *
@@ -3834,27 +3816,13 @@ NTSTATUS AppleTypeCEvtDevicePrepareHardware(
 
     /* Discover fixed built-in HDMI ATCPHY port (port-type=6 + dp2hdmi-gpio0) from live ADT */
     if (prof->SupportsDpAltMode) {
-        PHYSICAL_ADDRESS adtPhys;
-        uint64_t mmfr0 = (uint64_t)_ReadStatusReg(ARM64_SYSREG(3, 0, 0, 7, 0));
-        uint64_t adtPa = AppleAdtAuraEl2PaFromMmfr0(mmfr0);
-        const uint8_t *probe;
-        const uint8_t *full;
-        uint32_t adtChip;
-        uint32_t mapBytes;
+        APPLE_ADT_WIN_MAP full;
 
-        adtPhys.QuadPart = (LONGLONG)adtPa;
-        probe = (const uint8_t *)MmMapIoSpaceEx(adtPhys, APPLE_ADT_PROBE_BYTES, PAGE_READONLY);
-        if (probe != NULL) {
-            adtChip = AppleAdtDetectChipId(probe, APPLE_ADT_PROBE_BYTES);
-            MmUnmapIoSpace((PVOID)probe, APPLE_ADT_PROBE_BYTES);
-            if (adtChip != 0u) {
-                mapBytes = AppleAdtMapBytesForChip(adtChip);
-                full = (const uint8_t *)MmMapIoSpaceEx(adtPhys, mapBytes, PAGE_READONLY);
-                if (full != NULL) {
-                    APPLE_ADT_DP2HDMI_INFO *hInfo = (APPLE_ADT_DP2HDMI_INFO *)ExAllocatePool2(
-                        POOL_FLAG_NON_PAGED, sizeof(*hInfo), APPLE_TYPEC_TAG);
-                    if (hInfo != NULL) {
-                        if (AppleAdtQueryDp2Hdmi(full, mapBytes, hInfo) &&
+        if (AppleAdtWinMapLive(&full)) {
+            APPLE_ADT_DP2HDMI_INFO *hInfo = (APPLE_ADT_DP2HDMI_INFO *)ExAllocatePool2(
+                POOL_FLAG_NON_PAGED, sizeof(*hInfo), APPLE_TYPEC_TAG);
+            if (hInfo != NULL) {
+                if (AppleAdtQueryDp2Hdmi(full.Bytes, full.Size, hInfo) &&
                             hInfo->AtcPortValid &&
                             hInfo->HpdValid &&
                             hInfo->AtcPortIndex < APPLE_TYPEC_MAX_PORTS &&
@@ -3931,7 +3899,7 @@ NTSTATUS AppleTypeCEvtDevicePrepareHardware(
                                     POOL_FLAG_NON_PAGED, 256u * sizeof(*cmnBuf), APPLE_TYPEC_TAG);
                                 if (axiBuf != NULL && cmnBuf != NULL) {
                                     uint32_t na = 0u, nc = 0u;
-                                    AppleAdtQueryAtcPhyDpTunables(full, mapBytes, hp, axiBuf, 128u, &na, cmnBuf, 256u, &nc);
+                                    AppleAdtQueryAtcPhyDpTunables(full.Bytes, full.Size, hp, axiBuf, 128u, &na, cmnBuf, 256u, &nc);
                                     if (na > 0u) {
                                         port->AdtAxiTunables     = (AURA_USBC_TUNABLE_TRIPLE *)axiBuf;
                                         port->AdtAxiTunableCount = na;
@@ -3983,11 +3951,9 @@ NTSTATUS AppleTypeCEvtDevicePrepareHardware(
                         }
                         ExFreePoolWithTag(hInfo, APPLE_TYPEC_TAG);
                     }
-                    MmUnmapIoSpace((PVOID)full, mapBytes);
+                    AppleAdtWinUnmap(&full);
                 }
             }
-        }
-    }
 
     RtlZeroMemory(&ctx->MagSafePort, sizeof(ctx->MagSafePort));
     RtlZeroMemory(&ctx->MagSafeStatus, sizeof(ctx->MagSafeStatus));
