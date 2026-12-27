@@ -468,8 +468,9 @@ static void Test(IMFActivate *device, const char *camera, bool effects, bool mai
 
     Step(30, "opening %s", camera);
     hr = device->ActivateObject(__uuidof(IMFMediaSource), (void **)&source);
-    if (SUCCEEDED(hr))
-        hr = MFCreateAttributes(&attributes, 1);
+    if (!Check(SUCCEEDED(hr), "%s: the camera service opens it: 0x%08lx", camera, (unsigned long)hr))
+        goto out;
+    hr = MFCreateAttributes(&attributes, 1);
     if (SUCCEEDED(hr))
         hr = attributes->SetUINT32(MF_READWRITE_DISABLE_CONVERTERS, TRUE);
     if (SUCCEEDED(hr))

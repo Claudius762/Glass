@@ -6,7 +6,8 @@
  *     camera-mft-test.exe [folder of the DLL] [portrait.gray WIDTH HEIGHT]
  *
  * What can go wrong and is checked here: the plug-in is refused (interfaces,
- * streams, formats); a format change hangs or is lost; a picture is dropped,
+ * streams, formats); it asks the camera in a way the camera refuses; a picture
+ * stays referenced, so that the camera runs out of buffers; a format change hangs or is lost; a picture is dropped,
  * doubled, late after a stop, or comes back with another time; a switch has
  * the wrong size or value; pictures with rows wider than the picture; formats
  * that must stay untouched; Center Stage does not follow; the effects take
@@ -76,7 +77,13 @@ public:
     STDMETHODIMP_(ULONG) Release() override { return (ULONG)InterlockedDecrement(&refs); }
 
     STDMETHODIMP GetStreamCount(DWORD *in, DWORD *out) override { return *in = 0, *out = 1, S_OK; }
-    STDMETHODIMP GetStreamIDs(DWORD, DWORD *, DWORD, DWORD *out) override { return *out = 7, S_OK; }
+    /* Windows' camera refuses a missing list, also for the inputs it does not have. */
+    STDMETHODIMP GetStreamIDs(DWORD, DWORD *in, DWORD outs, DWORD *out) override
+    {
+        if (!in || !out)
+            return E_POINTER;
+        return outs < 1 ? MF_E_BUFFERTOOSMALL : (*out = 7, S_OK);
+    }
     STDMETHODIMP GetOutputAvailableType(DWORD id, DWORD i, IMFMediaType **type) override
     {
         CHECK(id == 7, "stream %lu", (unsigned long)id);
@@ -240,10 +247,27 @@ static IMFSample *Take()
 
     out.dwStreamID = 7;
     hr = g_plugin->ProcessOutput(0, 1, &out, &status);
-    if (hr == MF_E_TRANSFORM_NEED_MORE_INPUT)
-        return nullptr;
     OK(hr);
+    CHECK(!out.pSample == (out.dwStatus == MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE), "status %lx", (unsigned long)out.dwStatus);
     return out.pSample;
+}
+
+/* The camera service gives its reference away with the picture. */
+static HRESULT Give(IMFSample *sample)
+{
+    sample->AddRef();
+    return g_plugin->ProcessInput(7, sample, 0);
+}
+
+/* A picture that is still referenced here never comes back to the camera. */
+static void Finish(IMFSample *in, IMFSample *out)
+{
+    ULONG left;
+
+    if (out)
+        out->Release();
+    left = in->Release();
+    CHECK(!left, "picture still referenced %lu times", (unsigned long)left);
 }
 
 /* In and out again; the time and the attributes must survive. */
@@ -257,7 +281,7 @@ static IMFSample *Through(IMFSample *in, double *ms)
 
     in->GetSampleTime(&sent);
     QueryPerformanceCounter(&a);
-    OK(g_plugin->ProcessInput(7, in, 0));
+    OK(Give(in));
     QueryPerformanceCounter(&b);
     QueryPerformanceFrequency(&f);
     if (ms)
@@ -385,8 +409,7 @@ static void Follow(UINT32 width, UINT32 height)
 
         if (t == 119 || t == 239)
             Save(right ? "center-stage-right.pgm" : "center-stage-left.pgm", out, width, height);
-        out->Release();
-        in->Release();
+        Finish(in, out);
         if (t == 119 || t == 239) {
             OK(Property(kPropertyDigitalWindow, KSPROPERTY_TYPE_GET, &w, sizeof(w), &n));
             CHECK(w.header.Flags == kWindowAutoFaceFraming, "framing not on");
@@ -410,8 +433,7 @@ static void Speed(DWORD format, const char *what)
         IMFSample *in = Picture(kFormats[format].width, kFormats[format].height, true, 900000000ll + t * 333333ll, t, .4f, .3f, .4f);
         IMFSample *out = Through(in, &ms);
 
-        out->Release();
-        in->Release();
+        Finish(in, out);
         if (t >= 10) {
             sum += ms;
             worst = ms > worst ? ms : worst;
@@ -436,6 +458,10 @@ int main(int argc, char **argv)
     IMFMediaType *type;
     IMFShutdown *shutdown;
     IUnknown *extra;
+    IKsControl *control;
+    IMFSampleAllocatorControl *allocator;
+    MFSampleAllocatorUsage usage;
+    KSPROPERTY property = {};
     HANDLE thread;
     DWORD ins, outs, id, id2, count = 0;
     size_t size, size2;
@@ -483,9 +509,21 @@ int main(int argc, char **argv)
     OK(g_plugin->GetStreamCount(&ins, &outs));
     OK(g_plugin->GetStreamIDs(ins, &id, outs, &id2));
     CHECK(ins == 1 && outs == 1 && id == 7 && id2 == 7, "streams");
+    id2 = 0;
+    OK(g_plugin->GetStreamIDs(0, nullptr, 1, &id2));
+    CHECK(id2 == 7, "output stream alone");
+    CHECK(g_plugin->GetStreamIDs(1, nullptr, 1, &id2) == E_POINTER, "missing list accepted");
+    OK(g_plugin->QueryInterface(__uuidof(IMFSampleAllocatorControl), (void **)&allocator));
+    OK(allocator->GetAllocatorUsage(7, &id, &usage));
+    CHECK(id == 7 && usage == MFSampleAllocatorUsage_DoesNotAllocate, "allocator");
+    OK(allocator->GetAllocatorUsage(7, nullptr, &usage));
+    allocator->Release();
     OK(g_plugin->GetOutputStreamAttributes(7, &attributes));
     OK(attributes->GetUINT32(MF_EVENT_MFT_INPUT_STREAM_ID, (UINT32 *)&count));
     CHECK(count == 4711, "stream attributes lost");
+    OK(attributes->QueryInterface(IID_IKsControl, (void **)&control));
+    CHECK(control->KsProperty(&property, sizeof(property), nullptr, 0, &count) == 0x5a5a, "controls of the stream must reach the driver");
+    control->Release();
     attributes->Release();
     for (count = 0; SUCCEEDED(g_plugin->GetOutputAvailableType(7, count, &type)); count++)
         type->Release();
@@ -517,8 +555,7 @@ int main(int argc, char **argv)
         CHECK(size == size2 && !memcmp(before, after, size), "changed with everything off");
         free(before);
         free(after);
-        in->Release();
-        out->Release();
+        Finish(in, out);
     }
     /* Noise filter: the first picture stays, then the noise goes down. */
     OK(SetNoise(kDenoisingAuto));
@@ -542,8 +579,7 @@ int main(int argc, char **argv)
         }
         free(before);
         free(after);
-        in->Release();
-        out->Release();
+        Finish(in, out);
     }
 
     CHECK(SetWindow(kWindowManual, kOne / 2, 0, kOne / 4 * 3) == E_INVALIDARG, "window over the edge accepted");
@@ -584,23 +620,22 @@ int main(int argc, char **argv)
         CHECK(size == size2 && !memcmp(before, after, size), "RGB32 changed");
         free(before);
         free(after);
-        out->Release();
-        in->Release();
+        Finish(in, out);
         buffer->Release();
     }
 
     /* Nothing old may come out after a flush or a stop, and a late picture is swallowed. */
     OK(Start(3));
     IMFSample *late = Picture(640, 480, true, 1, 1, 0, 0, 0);
-    OK(g_plugin->ProcessInput(7, late, 0));
+    OK(Give(late));
     OK(g_plugin->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0));
     CHECK(!Take(), "a picture survived the flush");
-    OK(g_plugin->ProcessInput(7, late, 0));
+    OK(Give(late));
     OK(g_plugin->SetOutputStreamState(7, nullptr, DeviceStreamState_Stop, 0));
     CHECK(!Take(), "a picture survived the stop");
-    OK(g_plugin->ProcessInput(7, late, 0));
+    OK(Give(late));
     CHECK(!Take(), "a picture after the stop");
-    late->Release();
+    Finish(late, nullptr);
     ReadyCount();
 
     /* The service goes away in the middle of a change: the plug-in must come back at once. */

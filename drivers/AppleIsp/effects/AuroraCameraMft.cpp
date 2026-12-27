@@ -139,6 +139,106 @@ private:
     bool m_locked2d = false, m_locked = false;
 };
 
+/*
+ * The attributes of the stream. Windows also asks this object for the controls of
+ * the stream; those go to the camera.
+ */
+class StreamAttributes final : public IMFAttributes, public IKsControl {
+public:
+    StreamAttributes(IMFAttributes *items, IKsControl *control) : m_items(Keep(items)), m_control(Keep(control)) {}
+
+    STDMETHODIMP QueryInterface(REFIID iid, void **out) override
+    {
+        if (!out)
+            return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IMFAttributes))
+            *out = static_cast<IMFAttributes *>(this);
+        else if (iid == IID_IKsControl)
+            *out = static_cast<IKsControl *>(this);
+        else
+            return E_NOINTERFACE;
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return (ULONG)InterlockedIncrement(&m_refs); }
+    STDMETHODIMP_(ULONG) Release() override
+    {
+        const LONG left = InterlockedDecrement(&m_refs);
+
+        if (!left)
+            delete this;
+        return (ULONG)left;
+    }
+
+    STDMETHODIMP KsProperty(PKSPROPERTY property, ULONG propertySize, void *data, ULONG size, ULONG *returned) override
+    {
+        return m_control->KsProperty(property, propertySize, data, size, returned);
+    }
+    STDMETHODIMP KsMethod(PKSMETHOD method, ULONG methodSize, void *data, ULONG size, ULONG *returned) override
+    {
+        return m_control->KsMethod(method, methodSize, data, size, returned);
+    }
+    STDMETHODIMP KsEvent(PKSEVENT event, ULONG eventSize, void *data, ULONG size, ULONG *returned) override
+    {
+        return m_control->KsEvent(event, eventSize, data, size, returned);
+    }
+
+    STDMETHODIMP GetItem(REFGUID k, PROPVARIANT *v) override { return m_items->GetItem(k, v); }
+    STDMETHODIMP GetItemType(REFGUID k, MF_ATTRIBUTE_TYPE *t) override { return m_items->GetItemType(k, t); }
+    STDMETHODIMP CompareItem(REFGUID k, REFPROPVARIANT v, WINBOOL *same) override
+    {
+        return m_items->CompareItem(k, v, same);
+    }
+    STDMETHODIMP Compare(IMFAttributes *theirs, MF_ATTRIBUTES_MATCH_TYPE how, WINBOOL *same) override
+    {
+        return m_items->Compare(theirs, how, same);
+    }
+    STDMETHODIMP GetUINT32(REFGUID k, UINT32 *v) override { return m_items->GetUINT32(k, v); }
+    STDMETHODIMP GetUINT64(REFGUID k, UINT64 *v) override { return m_items->GetUINT64(k, v); }
+    STDMETHODIMP GetDouble(REFGUID k, double *v) override { return m_items->GetDouble(k, v); }
+    STDMETHODIMP GetGUID(REFGUID k, GUID *v) override { return m_items->GetGUID(k, v); }
+    STDMETHODIMP GetStringLength(REFGUID k, UINT32 *n) override { return m_items->GetStringLength(k, n); }
+    STDMETHODIMP GetString(REFGUID k, LPWSTR v, UINT32 size, UINT32 *n) override
+    {
+        return m_items->GetString(k, v, size, n);
+    }
+    STDMETHODIMP GetAllocatedString(REFGUID k, LPWSTR *v, UINT32 *n) override
+    {
+        return m_items->GetAllocatedString(k, v, n);
+    }
+    STDMETHODIMP GetBlobSize(REFGUID k, UINT32 *n) override { return m_items->GetBlobSize(k, n); }
+    STDMETHODIMP GetBlob(REFGUID k, UINT8 *v, UINT32 size, UINT32 *n) override { return m_items->GetBlob(k, v, size, n); }
+    STDMETHODIMP GetAllocatedBlob(REFGUID k, UINT8 **v, UINT32 *n) override { return m_items->GetAllocatedBlob(k, v, n); }
+    STDMETHODIMP GetUnknown(REFGUID k, REFIID iid, void **v) override { return m_items->GetUnknown(k, iid, v); }
+    STDMETHODIMP SetItem(REFGUID k, REFPROPVARIANT v) override { return m_items->SetItem(k, v); }
+    STDMETHODIMP DeleteItem(REFGUID k) override { return m_items->DeleteItem(k); }
+    STDMETHODIMP DeleteAllItems() override { return m_items->DeleteAllItems(); }
+    STDMETHODIMP SetUINT32(REFGUID k, UINT32 v) override { return m_items->SetUINT32(k, v); }
+    STDMETHODIMP SetUINT64(REFGUID k, UINT64 v) override { return m_items->SetUINT64(k, v); }
+    STDMETHODIMP SetDouble(REFGUID k, double v) override { return m_items->SetDouble(k, v); }
+    STDMETHODIMP SetGUID(REFGUID k, REFGUID v) override { return m_items->SetGUID(k, v); }
+    STDMETHODIMP SetString(REFGUID k, LPCWSTR v) override { return m_items->SetString(k, v); }
+    STDMETHODIMP SetBlob(REFGUID k, const UINT8 *v, UINT32 size) override { return m_items->SetBlob(k, v, size); }
+    STDMETHODIMP SetUnknown(REFGUID k, IUnknown *v) override { return m_items->SetUnknown(k, v); }
+    STDMETHODIMP LockStore() override { return m_items->LockStore(); }
+    STDMETHODIMP UnlockStore() override { return m_items->UnlockStore(); }
+    STDMETHODIMP GetCount(UINT32 *n) override { return m_items->GetCount(n); }
+    STDMETHODIMP GetItemByIndex(UINT32 i, GUID *k, PROPVARIANT *v) override { return m_items->GetItemByIndex(i, k, v); }
+    STDMETHODIMP CopyAllItems(IMFAttributes *to) override { return m_items->CopyAllItems(to); }
+
+private:
+    ~StreamAttributes()
+    {
+        Drop(m_items);
+        Drop(m_control);
+    }
+
+    LONG m_refs = 1;
+    IMFAttributes *m_items;
+    IKsControl *m_control;
+};
+
 class CameraPlugin final : public IMFDeviceTransform, public IKsControl, public IMFRealTimeClientEx,
                            public IMFMediaEventGenerator, public IMFShutdown,
                            public IMFSampleAllocatorControl {
@@ -185,8 +285,8 @@ public:
     STDMETHODIMP InitializeTransform(IMFAttributes *attributes) override
     {
         IMFDeviceTransform *camera = nullptr;
-        IKsControl *control = nullptr;
-        IMFAttributes *stream = nullptr, *copy = nullptr;
+        IKsControl *control = nullptr, *streamControl = nullptr;
+        IMFAttributes *stream = nullptr, *copy = nullptr, *own = nullptr;
         IUnknown *before = nullptr;
         DWORD inputs = 0, outputs = 0, id = 0, unused = 0;
         HRESULT hr;
@@ -204,12 +304,21 @@ public:
         /* Our camera has one stream. */
         if (SUCCEEDED(hr) && (outputs != 1 || inputs > 1))
             hr = MF_E_INVALIDREQUEST;
+        /* The camera wants a place for the inputs even when it has none. */
         if (SUCCEEDED(hr))
-            hr = camera->GetStreamIDs(inputs, inputs ? &unused : nullptr, 1, &id);
+            hr = camera->GetStreamIDs(inputs, &unused, 1, &id);
         if (SUCCEEDED(hr))
             hr = MFCreateAttributes(&copy, 8);
         if (SUCCEEDED(hr) && SUCCEEDED(camera->GetOutputStreamAttributes(id, &stream)) && stream)
             hr = stream->CopyAllItems(copy);
+        if (SUCCEEDED(hr)) {
+            if (!stream || FAILED(stream->QueryInterface(IID_IKsControl, (void **)&streamControl)))
+                streamControl = Keep(control);
+            own = new (std::nothrow) StreamAttributes(copy, streamControl);
+            if (!own)
+                hr = E_OUTOFMEMORY;
+        }
+        Drop(streamControl);
         Drop(stream);
         if (SUCCEEDED(hr)) {
             Lock lock(m_lock);
@@ -221,10 +330,11 @@ public:
             } else {
                 m_camera = Keep(camera);
                 m_control = Keep(control);
-                m_attributes = Keep(copy);
+                m_attributes = Keep(own);
                 m_id = id;
             }
         }
+        Drop(own);
         Drop(copy);
         Drop(control);
         Drop(camera);
@@ -239,11 +349,15 @@ public:
     }
     STDMETHODIMP GetStreamIDs(DWORD inputSize, DWORD *inputs, DWORD outputSize, DWORD *outputs) override
     {
-        if (!inputs || !outputs)
+        /* A caller may ask for one side only. */
+        if ((inputSize && !inputs) || (outputSize && !outputs))
             return E_POINTER;
-        if (inputSize < 1 || outputSize < 1)
+        if (!inputSize && !outputSize)
             return MF_E_BUFFERTOOSMALL;
-        *inputs = *outputs = m_id;
+        if (inputSize)
+            *inputs = m_id;
+        if (outputSize)
+            *outputs = m_id;
         return Ready();
     }
     STDMETHODIMP GetInputAvailableType(DWORD id, DWORD index, IMFMediaType **type) override
@@ -317,12 +431,13 @@ public:
 
         if (FAILED(hr))
             return hr;
-        if (!state || !type)
+        if (!type)
             return E_POINTER;
         Lock lock(m_lock);
         const Stream &from = m_request ? m_wanted : m_in;
 
-        *state = from.state;
+        if (state)
+            *state = from.state;
         *type = nullptr;
         return from.type ? CloneType(from.type, type) : S_OK;
     }
@@ -363,8 +478,19 @@ public:
     STDMETHODIMP GetInputStreamState(DWORD id, DeviceStreamState *state) override { return State(id, m_in, state); }
     STDMETHODIMP GetOutputStreamState(DWORD id, DeviceStreamState *state) override { return State(id, m_out, state); }
 
-    /* IMFDeviceTransform: pictures */
+    /*
+     * IMFDeviceTransform: pictures. The camera service gives its reference of the
+     * picture away, whatever the answer is: without a Release the camera would soon
+     * have no buffer left.
+     */
     STDMETHODIMP ProcessInput(DWORD id, IMFSample *sample, DWORD flags) override
+    {
+        const HRESULT hr = TakePicture(id, sample, flags);
+
+        Drop(sample);
+        return hr;
+    }
+    HRESULT TakePicture(DWORD id, IMFSample *sample, DWORD flags)
     {
         ULONG flushes;
         HRESULT hr = Check(id);
@@ -392,9 +518,9 @@ public:
         }
         return m_events->QueueEventParamVar(METransformHaveOutput, GUID_NULL, S_OK, nullptr);
     }
+    /* No picture is no error: a stop or a flush may have come between the event and this call. */
     STDMETHODIMP ProcessOutput(DWORD flags, DWORD count, MFT_OUTPUT_DATA_BUFFER *out, DWORD *status) override
     {
-        bool any = false;
         HRESULT hr = Ready();
 
         if (FAILED(hr))
@@ -426,9 +552,8 @@ public:
             m_queue[m_first] = nullptr;
             m_first = (m_first + 1) % ARRAYSIZE(m_queue);
             m_queued--;
-            any = true;
         }
-        return any ? S_OK : MF_E_TRANSFORM_NEED_MORE_INPUT;
+        return S_OK;
     }
     /* "Not implemented" tells Windows to send the camera's events on by itself. */
     STDMETHODIMP ProcessEvent(DWORD, IMFMediaEvent *) override { return E_NOTIMPL; }
@@ -507,9 +632,10 @@ public:
 
         if (FAILED(hr))
             return hr;
-        if (!inputId || !usage)
+        if (!usage)
             return E_POINTER;
-        *inputId = m_id;
+        if (inputId)
+            *inputId = m_id;
         *usage = MFSampleAllocatorUsage_DoesNotAllocate;
         return S_OK;
     }
