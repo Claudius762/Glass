@@ -17,6 +17,8 @@ from run import function
 
 H = Path(__file__).resolve().parent
 R = H.parents[1]
+sys.path.insert(0, str(H.parent))
+import j813_boot_replay
 D = R / 'drivers/AppleAgxWddm'
 A = R / 'common/display'
 FUNCS = ['AgxwMemoryFallbackRecordsProvision', 'AgxwMemoryFallbackRecordsDestroy',
@@ -31,6 +33,11 @@ FUNCS = ['AgxwMemoryFallbackRecordsProvision', 'AgxwMemoryFallbackRecordsDestroy
 
 def sha(p):
     return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+
+def check_boot_fault_dispatch(fault):
+    body = j813_boot_replay.check_dispatch(fault, function, "fault")
+    assert "cpu_stop_all(b);" in body, "AGX3 must stop both CPUs"
 
 
 def main():
@@ -69,7 +76,8 @@ def main():
              R / 'integration/j813-unified-display/FULL-NO-PRODUCER-FAILURES.md',
              R / 'integration/j813-unified-display/SNAPSHOT-FLIP-FAILURES.md',
              R / 'integration/j813-unified-display/decode-snapshot-copy-v1.py',
-             D / 'core/agxw_unified_snapshot_copy.h', D / 'km/AppleAgxWddmDisplay.c'] + [Path(s) for s in display_cores]
+             D / 'core/agxw_unified_snapshot_copy.h', D / 'core/agxw_agx3_boot.c', j813_boot_replay.SOURCE,
+             D / 'km/AppleAgxWddmDisplay.c'] + [Path(s) for s in display_cores]
     pins = {str(f): sha(f) for f in files}
     cc = '/usr/bin/clang'
     san = ['-fsanitize=address,undefined']
@@ -139,7 +147,7 @@ def main():
             if f.name != 'AppleAgxWddmUnifiedRender.c':
                 assert not re.search(r'->(?:Lost|TimeoutPending)\b', f.read_text()), f.name
         fault = (D / 'core/agxw_agx3_boot.c').read_text()
-        assert 'cpu_stop_all(b);' in function(fault, 'agxw_g17_boot_fault'), 'boot_fault stops both CPUs'
+        check_boot_fault_dispatch(fault)
         j['copy_record'] = d
         # Reviewer part 37 item 1: the origin record through its pinned decoder, once M writes it.
         if origin:
