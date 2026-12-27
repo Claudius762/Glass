@@ -324,7 +324,10 @@ static const struct agxw_rtkit_policy g18_rtkit_policy = {
                             (UINT32_C(1) << EP_DEBUG) | (UINT32_C(1) << EP_IOREPORT) |
                             (UINT32_C(1) << EP_OSLOG) | (UINT32_C(1) << EP_TRACEKIT),
     .num_roles = AGXW_G17_ROLES,
-    .coproc_places_buffers = 0u,
+    .buffers = AGXW_RTKIT_HOST_ALLOC,
+    .last_app_ep = UINT8_MAX,
+    .accept_coreanalytics = 0u,
+    .accept_tracekit = 1u,
     .allow_warm_epmap = 0u,
     .epmap_cont_bit0 = 1u,
     .send_pwr_on_epmap = 0u,
@@ -335,7 +338,6 @@ static const struct agxw_rtkit_policy g18_rtkit_policy = {
     .echo_syslog_init = 0u,
     .echo_debug_nonbuf = 0u,
     .crashlog_once = 1u,
-    .crashlog_echo_simple = 0u,
     .crashlog_check_view = 0u,
     .crashlog_mark_match = 0u,
     .handle_initdata_ack = 1u,
@@ -411,6 +413,7 @@ static const struct agxw_ttbat_policy g18_ttbat_policy = {
     .validate_ttbs_strict = 1u,
     .publish_or_valid = 1u,
     .check_soc_held = 0u,
+    .allow_powered_off_live = 1u,
     .redirect_needs_stop = 1u,
     .redirect_tlbi_all = 1u,
     .check_job_contexts = 1u,
@@ -452,9 +455,11 @@ static int map_contiguous_pages(struct agxw_g17_boot *b, uint64_t va, uint64_t p
                                 uint32_t mem_class)
 {
     struct ntasi_agx_uat_prot prot = g18_prot_for_class(mem_class);
-    int rc = agxw_boot_map_contiguous_pages(b, va, phys, pages, &prot, 64u, 0);
-    if (rc != 0)
-        return fail(b, AGXW_G17_BOOT_ERR_UAT, (uint64_t)(uint32_t)rc);
+    int rc = agxw_boot_map_contiguous_pages(b, va, phys, pages, &prot, 64u, NULL);
+    if (rc != 0) {
+        int cause = rc == AGXW_G17_BOOT_ERR_UAT ? b->trace.uat_status : rc;
+        return fail(b, AGXW_G17_BOOT_ERR_UAT, (uint64_t)(uint32_t)cause);
+    }
     return 0;
 }
 

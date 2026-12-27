@@ -446,7 +446,10 @@ static const struct agxw_rtkit_policy g16x_rtkit_policy = {
                             (UINT32_C(1) << EP_COREANALYTICS) | (UINT32_C(1) << EP_OSLOG) |
                             (UINT32_C(1) << EP_TRACEKIT),
     .num_roles = 1u,
-    .coproc_places_buffers = 1u,
+    .buffers = AGXW_RTKIT_COPROC_OPTIONAL,
+    .last_app_ep = AGXW_RTKIT_EP_INITDATA,
+    .accept_coreanalytics = 1u,
+    .accept_tracekit = 1u,
     .allow_warm_epmap = 0u,
     .epmap_cont_bit0 = 0u,
     .send_pwr_on_epmap = 1u,
@@ -457,7 +460,6 @@ static const struct agxw_rtkit_policy g16x_rtkit_policy = {
     .echo_syslog_init = 1u,
     .echo_debug_nonbuf = 0u,
     .crashlog_once = 0u,
-    .crashlog_echo_simple = 0u,
     .crashlog_check_view = 0u,
     .crashlog_mark_match = 0u,
     .handle_initdata_ack = 1u,
@@ -482,8 +484,7 @@ static int mbox_send(struct agxw_g17_boot *b, uint8_t ep, uint64_t msg)
     uint32_t wait_us = b->running ? TX_RUN_US : TX_BOOT_US;
     int rc = agxw_rtkit_asc_tx_send(b, 0u, &g16x_asc_cfg, ep, msg, wait_us, NULL);
     if (rc != 0)
-        return fail(b, AGXW_G17_BOOT_ERR_TIMEOUT,
-                    ((uint64_t)ep << 56) | (msg & UINT64_C(0x00ffffffffffffff)));
+        return fail(b, rc, ((uint64_t)ep << 56) | (msg & UINT64_C(0x00ffffffffffffff)));
     return 0;
 }
 
@@ -529,8 +530,9 @@ static int map_contiguous_pages(struct agxw_g17_boot *b, uint64_t va, uint64_t p
                                 uint32_t pages, uint32_t mem_class)
 {
     struct ntasi_agx_uat_prot prot = g16x_prot_for_class(mem_class);
-    if (agxw_boot_map_contiguous_pages(b, va, phys, pages, &prot, 64u, 0) != 0)
-        return fail(b, AGXW_G17_BOOT_ERR_UAT, va);
+    uint64_t failed_va = va;
+    if (agxw_boot_map_contiguous_pages(b, va, phys, pages, &prot, 64u, &failed_va) != 0)
+        return fail(b, AGXW_G17_BOOT_ERR_UAT, failed_va);
     return 0;
 }
 

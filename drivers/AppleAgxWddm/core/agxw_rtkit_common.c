@@ -170,12 +170,13 @@ static int handle_buffer_request(struct agxw_g17_boot *b, uint32_t role,
         iova = p->oslog_iova_shifted ? ((m & AGXW_RTKIT_IOVA36) << 12) : (m & AGXW_RTKIT_IOVA36);
     } else {
         uint64_t pages = (m >> 44) & 0xffu;
-        size = (pages != 0u || !p->coproc_places_buffers) ? (pages << p->buf_page_shift)
-                                                          : (UINT64_C(1) << p->buf_page_shift);
+        if (pages == 0u && p->buffers == AGXW_RTKIT_COPROC_ALLOC)
+            pages = 1u;
+        size = pages << p->buf_page_shift;
         iova = m & AGXW_RTKIT_IOVA44;
     }
 
-    if (p->coproc_places_buffers) {
+    if (p->buffers != AGXW_RTKIT_HOST_ALLOC) {
         if (iova != 0u) {
             /* COPROC_PLACES_BUFFERS: firmware supplied its own IOVA; echo unchanged. */
             if (state != NULL) {
@@ -190,9 +191,11 @@ static int handle_buffer_request(struct agxw_g17_boot *b, uint32_t role,
         if (size != 0u && b->ops.alloc_dma != NULL) {
             if (b->ops.alloc_dma(b->ops.context, role, ep, size, &physical) != 0 || physical == 0u)
                 return rtkit_fail(b, tr, AGXW_G17_BOOT_ERR_DMA, m);
-        } else if (size != 0u) {
+        } else if (size != 0u && p->buffers != AGXW_RTKIT_COPROC_OPTIONAL) {
             return rtkit_fail(b, tr, AGXW_G17_BOOT_ERR_DMA, m);
         }
+        if (ep == AGXW_RTKIT_EP_CRASHLOG && p->buffers == AGXW_RTKIT_COPROC_OPTIONAL)
+            t->crashlog_request = physical & AGXW_RTKIT_IOVA44;
         if (state != NULL) {
             state->physical = physical;
             state->size = size;
@@ -346,6 +349,12 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
     if (p->count_rx_in_handler)
         t->received++;
 
+    if (ep > p->last_app_ep ||
+        (ep == AGXW_RTKIT_EP_COREANALYTICS && !p->accept_coreanalytics) ||
+        (ep == AGXW_RTKIT_EP_TRACEKIT && !p->accept_tracekit)) {
+        rtkit_unexpected(b, role, p, ep, msg);
+        return 0;
+    }
     if (ep >= AGXW_RTKIT_EP_INITDATA) {
         if (ep == AGXW_RTKIT_EP_INITDATA) {
             if (p->handle_initdata_ack &&
@@ -367,8 +376,10 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
         if (t->app_count < AGXW_G17_TRACE_APP_MESSAGES) {
             t->app[t->app_count] = msg;
             t->app_endpoint[t->app_count] = ep;
+            t->app_count++;
+        } else if (p->buffers == AGXW_RTKIT_HOST_ALLOC) {
+            t->app_count++;
         }
-        t->app_count++;
         return 0;
     }
 
@@ -378,14 +389,16 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
 
     case AGXW_RTKIT_EP_CRASHLOG: {
         uint32_t mtype = RTKIT_MGMT_TYPE(msg);
-        if (p->crashlog_echo_simple) {
+        if (p->buffers == AGXW_RTKIT_ECHO_ONLY) {
             uint32_t req = (uint32_t)((msg >> 52) & 0xfu);
             if (req == AGXW_RTKIT_BUF_REQUEST && !r->crashlog_set) {
                 t->crashlog_request = msg;
                 if (p->crashlog_mark_match)
                     t->crashlog_matches_view = 1u;
-                r->crashlog_set = 1u;
-                return tr_tx_send(b, role, tr, ep, msg, 0);
+                int st = tr_tx_send(b, role, tr, ep, msg, 0);
+                if (st == 0)
+                    r->crashlog_set = 1u;
+                return st;
             }
             if (tr->on_crash != NULL)
                 tr->on_crash(b, role, msg);
@@ -396,7 +409,7 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
             return rtkit_fail(b, tr, AGXW_G17_BOOT_ERR_CRASHED, msg);
         }
         if (mtype != AGXW_RTKIT_BUF_REQUEST) {
-            if (p->coproc_places_buffers) {
+            if (p->buffers != AGXW_RTKIT_HOST_ALLOC) {
                 r->crashed = 1u;
                 t->crashed = 1u;
                 return rtkit_fail(b, tr, AGXW_G17_BOOT_ERR_CRASHED, msg);
@@ -413,14 +426,17 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
                               ((uint64_t)role << 63) | (msg & AGXW_RTKIT_IOVA44));
         }
         r->crashlog_set = 1u;
-        if ((msg & AGXW_RTKIT_IOVA44) == 0u) {
-            struct agxw_g17_buffer_state crash = {0};
-            return handle_buffer_request(b, role, tr, ep, msg,
-                                         p->coproc_places_buffers ? &r->ioreport : &crash);
-        }
-        t->crashlog_request = p->send_pwr_on_epmap ? (msg & AGXW_RTKIT_IOVA44) : msg;
-        if (p->crashlog_mark_match)
+        if (p->crashlog_mark_match) {
+            t->crashlog_request = msg;
             t->crashlog_matches_view = 1u;
+        }
+        if ((msg & AGXW_RTKIT_IOVA44) == 0u) {
+            /* A crash buffer must never replace the IOReport allocation. */
+            struct agxw_g17_buffer_state crash = {0};
+            return handle_buffer_request(b, role, tr, ep, msg, &crash);
+        }
+        t->crashlog_request = p->buffers == AGXW_RTKIT_COPROC_OPTIONAL
+                                  ? (msg & AGXW_RTKIT_IOVA44) : msg;
         if (p->crashlog_check_view) {
             t->crashlog_matches_view =
                 ((msg & AGXW_RTKIT_IOVA44) & RTKIT_VA40) == b->trace.crash_view_va[role] ? 1u : 0u;
@@ -429,7 +445,7 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
     }
 
     case AGXW_RTKIT_EP_SYSLOG:
-        if (p->crashlog_echo_simple) {
+        if (p->buffers == AGXW_RTKIT_ECHO_ONLY) {
             t->syslog_logs++;
             if (((msg >> 52) & 0xfu) == AGXW_RTKIT_BUF_REQUEST)
                 return tr_tx_send(b, role, tr, ep, msg, 0);
@@ -454,7 +470,7 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
         return 0;
 
     case AGXW_RTKIT_EP_IOREPORT:
-        if (p->crashlog_echo_simple) {
+        if (p->buffers == AGXW_RTKIT_ECHO_ONLY) {
             if (((msg >> 52) & 0xfu) == AGXW_RTKIT_BUF_REQUEST)
                 return tr_tx_send(b, role, tr, ep, msg, 0);
             return 0;
@@ -468,7 +484,7 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
         return 0;
 
     case AGXW_RTKIT_EP_OSLOG:
-        if (p->crashlog_echo_simple) {
+        if (p->buffers == AGXW_RTKIT_ECHO_ONLY) {
             t->oslog_logs++;
             if (((msg >> 52) & 0xfu) == AGXW_RTKIT_BUF_REQUEST)
                 return tr_tx_send(b, role, tr, ep, msg, 0);
@@ -493,20 +509,15 @@ int agxw_rtkit_handle_message(struct agxw_g17_boot *b, uint32_t role,
         return 0;
 
     case AGXW_RTKIT_EP_COREANALYTICS:
-        if (!p->coproc_places_buffers && !p->crashlog_echo_simple) {
-            rtkit_unexpected(b, role, p, ep, msg);
-            return 0;
-        }
-        /* fall through */
     case AGXW_RTKIT_EP_DEBUG:
     case AGXW_RTKIT_EP_TRACEKIT:
-        if (p->crashlog_echo_simple) {
+        if (p->buffers == AGXW_RTKIT_ECHO_ONLY) {
             if (((msg >> 52) & 0xfu) == AGXW_RTKIT_BUF_REQUEST)
                 return tr_tx_send(b, role, tr, ep, msg, 0);
             return 0;
         }
-        if (p->coproc_places_buffers && RTKIT_MGMT_TYPE(msg) == AGXW_RTKIT_BUF_REQUEST)
-            return handle_buffer_request(b, role, tr, ep, msg, &r->ioreport);
+        if (p->buffers != AGXW_RTKIT_HOST_ALLOC && RTKIT_MGMT_TYPE(msg) == AGXW_RTKIT_BUF_REQUEST)
+            return handle_buffer_request(b, role, tr, ep, msg, NULL);
         if (p->echo_debug_nonbuf)
             return tr_tx_send(b, role, tr, ep, msg, 1);
         return 0;

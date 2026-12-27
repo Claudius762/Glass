@@ -395,7 +395,7 @@ void agxw_g17_sha256(const uint8_t *data, size_t size, uint8_t out[32])
 #define get8(p, o) agxw_vol_ld8((p), (o))
 #define get32(p, o) agxw_vol_ld32((p), (o))
 #define get64(p, o) agxw_vol_ld64((p), (o))
-#define all_zero(p, n) agxw_bytes_all_zero((p), (n))
+#define all_zero(p, n) agxw_vol_all_zero((p), (n))
 
 static void sync_inflight_head(struct agxw_g17_job *j)
 {
