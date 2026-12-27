@@ -5,8 +5,9 @@ set -euo pipefail
 
 source "${0:A:h:h:h}/tools/internal/driver/kmdf-build-common.sh"
 aurora_kmdf_init "${0:A:h}" apple-usb4
+KMDF_OPT_FLAGS=(/O2 /Z7)
 KMDF_INTEGRITY_CHECK=1
-KMDF_SIGN=1
+KMDF_SIGN=optional
 KMDF_SIGN_NAME="Aurora AppleUsb4 Driver"
 KMDF_EXTRA_INCLUDES=("$driver/..")
 KMDF_DEFER_FINISH=1
