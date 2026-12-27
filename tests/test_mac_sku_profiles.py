@@ -361,6 +361,20 @@ class MacSkuProfilesContractTests(unittest.TestCase):
             self.assertIn("centauri-wireless", n1_steps)
             self.assertIn("--out", n1_steps["centauri-wireless"]["command"])
 
+            # Internal-boot NVMe steps must automatically set internal-boot & per-SoC SART env vars.
+            for sku, expected_sart in (("j516c", "sart3"), ("j313", "sart2"), ("j804", "sart4")):
+                dry_nvme = run_cli(
+                    "profile", "build", sku, "--only", "nvme", "--dry-run",
+                    "--out", str(out_dir), "--json",
+                    env=clean_env,
+                )
+                self.assertEqual(dry_nvme.returncode, 0, dry_nvme.stderr)
+                nvme_steps = json.loads(dry_nvme.stdout)["steps"]
+                self.assertEqual(len(nvme_steps), 1)
+                nvme_env = nvme_steps[0]["env_overrides"]
+                self.assertEqual(nvme_env.get("NTASI_APPLE_NVME_INTERNAL_BOOT"), "1", sku)
+                self.assertEqual(nvme_env.get("NTASI_APPLE_NVME_BOOT_SART"), expected_sart, sku)
+
             # Real build without workspace/WDK fails fast cleanly before spawning.
             no_ws = run_cli("profile", "build", "j516c", "--out", str(out_dir), env=clean_env)
             self.assertNotEqual(no_ws.returncode, 0)

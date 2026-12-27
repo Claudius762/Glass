@@ -357,7 +357,12 @@ def _collect_artifacts(out_dir: Path) -> dict[str, str]:
     return artifacts
 
 
-def _plan_step(repo: Path, base_out: Path, drv: str) -> dict[str, Any]:
+def _plan_step(
+    repo: Path,
+    base_out: Path,
+    drv: str,
+    profile: dict[str, Any],
+) -> dict[str, Any]:
     driver_out = base_out / drv
     driver_cli = str(repo / "tools" / "driver")
     if drv in OUT_ARG_DRIVERS:
@@ -367,7 +372,11 @@ def _plan_step(repo: Path, base_out: Path, drv: str) -> dict[str, Any]:
     else:
         cmd = [sys.executable, driver_cli, "build", drv]
         env_overrides = {"OUT_DIR": str(driver_out)}
-        display = f"OUT_DIR={driver_out} tools/driver build {drv}"
+        if drv == "nvme" and profile.get("nvme_boot_sart"):
+            env_overrides["NTASI_APPLE_NVME_INTERNAL_BOOT"] = "1"
+            env_overrides["NTASI_APPLE_NVME_BOOT_SART"] = str(profile["nvme_boot_sart"])
+        env_prefix = " ".join(f"{k}={v}" for k, v in env_overrides.items())
+        display = f"{env_prefix} tools/driver build {drv}"
     return {
         "driver": drv,
         "out_dir": str(driver_out),
@@ -428,7 +437,7 @@ def cmd_build(
         if args.out
         else (repo / "build" / "profiles" / profile["sku"]).resolve()
     )
-    steps = [_plan_step(repo, out_root, drv) for drv in drivers]
+    steps = [_plan_step(repo, out_root, drv, profile) for drv in drivers]
 
     if args.dry_run:
         if args.json:
