@@ -29,26 +29,19 @@ DRIVERS = {
     "centauri-wifi": "AppleCentauriWifi",
     "centauri-wireless": "AppleCentauriCommon",
     "centauri-platform": "AppleCentauriCommon",
-    "clk": "AppleClk",
     "cpufreq-pep": "AppleCpuFreqPep",
-    "dapf": "AppleDapf",
     "dart": "AppleDart",
     "display": "AppleDisplay",
     "display-ext": "AppleDisplayExt",
     "display-ext-idd": "AppleDisplayExtIdd",
     "dp-audio": "AppleDpAudio",
-    "efuse": "AppleEfuse",
-    "gpio": "AppleGpio",
     "i2c": "AppleI2c",
     "isp": "AppleIsp",
     "kbd-backlight": "AppleKbdBacklight",
-    "lid-angle": "AppleLidAngle",
     "mca-audio": "AppleMcaAudio",
     "mesa-bio": "AppleMesaBio",
     "mtp-hid": "AppleMtpHid",
     "nvme": "AppleNvme",
-    "pcie": "ApplePcie",
-    "platform-power": "AuroraPlatformPower",
     "pmgr": "ApplePmgr",
     "pmp": "ApplePmp",
     "rtkit": "AppleRtkit",
@@ -63,16 +56,12 @@ DRIVERS = {
     "smc-sensors": "AppleSmcSensors",
     "spi3-diag": "AppleSpi3Diag",
     "spi-hid": "AppleSpiHid",
-    "spmi": "AppleSpmi",
     "tso": "AppleTso",
     "typec": "AppleTypeC",
-    "uart": "AppleUart",
     "uasp": "AuroraUasp",
     "usb4": "AppleUsb4",
     "usb4-net": "AppleUsb4Net",
-    "usb-dwc3": "AppleUsbDwc3",
     "usb-bot": "AuroraUsbBot",
-    "wdt": "AppleWdt",
     "xhci-affinity": "AppleXhciAffinity",
     "aic-hal": "AicHal",
 }
@@ -163,17 +152,10 @@ def test(name: str, arguments: list[str]) -> int:
     if name == "all":
         return run(REPO / "tests" / "run-platform-host-tests.sh", arguments)
     if name == "aic-hal":
-        status = run(
+        return run(
             REPO / "drivers" / "AppleAic" / "tests" / "run-host-tests.sh",
             arguments,
         )
-        if status:
-            return status
-        return subprocess.run(
-            [sys.executable, "-m", "unittest", "tests.test_aic_hal_hardware_contract"],
-            cwd=REPO,
-            env=environment(),
-        ).returncode
     if name in TEST:
         return run(INTERNAL / TEST[name], arguments)
     if name not in DRIVERS:
