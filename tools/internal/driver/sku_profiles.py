@@ -20,6 +20,11 @@ from typing import Any
 
 VALID_FORM_FACTORS = ("laptop", "desktop", "imac")
 VALID_STATUSES = ("verified", "bringup", "untested")
+VALID_NVME_BOOT_TRIPLES = {
+    ("AppleNvmeSart2", "NTAS2002", "sart2"),
+    ("AppleNvmeSart3", "NTAS2003", "sart3"),
+    ("AppleNvmeSart4", "NTAS2004", "sart4"),
+}
 OUT_ARG_DRIVERS = {"centauri-wireless", "centauri-platform"}
 ARTIFACT_SUFFIXES = {".sys", ".dll", ".inf", ".exe", ".cat", ".cdf"}
 
@@ -65,6 +70,25 @@ def load_catalog(
     form_factors: dict[str, list[str]] = families_doc["form_factors"]
     traits_map: dict[str, list[str]] = families_doc["traits"]
     soc_families: dict[str, dict[str, Any]] = families_doc["soc_families"]
+    stages_doc = families_doc.get("installer_driver_stages")
+    if not isinstance(stages_doc, dict) or set(stages_doc.keys()) != {"storage", "oobe", "post_setup"}:
+        raise ValueError("families.json must define installer_driver_stages with keys storage, oobe, post_setup")
+    stage_storage = set(stages_doc["storage"])
+    stage_oobe = set(stages_doc["oobe"])
+    stage_post_setup = set(stages_doc["post_setup"])
+    if (stage_storage & stage_oobe) or (stage_storage & stage_post_setup) or (stage_oobe & stage_post_setup):
+        raise ValueError("families.json installer_driver_stages must be pairwise disjoint")
+
+    for fam_id, fam in soc_families.items():
+        nvme_triple = (
+            fam.get("nvme_storage_service"),
+            fam.get("nvme_storage_id"),
+            fam.get("nvme_boot_sart"),
+        )
+        if nvme_triple not in VALID_NVME_BOOT_TRIPLES:
+            raise ValueError(f"family {fam_id}: invalid NVMe boot metadata {nvme_triple!r}")
+        if not isinstance(fam.get("aura_make_flags"), list) or "WINDOWS=1" not in fam["aura_make_flags"]:
+            raise ValueError(f"family {fam_id}: aura_make_flags must be a list including WINDOWS=1")
 
     resolved_list: list[dict[str, Any]] = []
     lookup: dict[str, dict[str, Any]] = {}
@@ -149,6 +173,17 @@ def load_catalog(
             if alias != alias.lower():
                 raise ValueError(f"{sku}: alias must be lowercase: {alias!r}")
 
+        installer_storage_drivers = [d for d in drivers if d in stage_storage]
+        installer_oobe_drivers = [d for d in drivers if d in stage_oobe]
+        installer_post_setup_drivers = [d for d in drivers if d in stage_post_setup]
+        unclassified = [
+            d
+            for d in drivers
+            if d not in stage_storage and d not in stage_oobe and d not in stage_post_setup
+        ]
+        if unclassified:
+            raise ValueError(f"{sku}: unclassified installer driver(s): {unclassified}")
+
         profile = {
             "sku": sku,
             "name": raw["name"],
@@ -160,11 +195,18 @@ def load_catalog(
             "status": status,
             "mu_target": mu_target,
             "mu_hint": mu_hint,
+            "aura_make_flags": list(raw.get("aura_make_flags", family["aura_make_flags"])),
             "aura_hint": raw.get("aura_hint", family["aura_hint"]),
+            "nvme_storage_service": raw.get("nvme_storage_service", family["nvme_storage_service"]),
+            "nvme_storage_id": raw.get("nvme_storage_id", family["nvme_storage_id"]),
+            "nvme_boot_sart": raw.get("nvme_boot_sart", family["nvme_boot_sart"]),
             "aliases": aliases,
             "traits": active_traits,
             "driver_count": len(drivers),
             "drivers": drivers,
+            "installer_storage_drivers": installer_storage_drivers,
+            "installer_oobe_drivers": installer_oobe_drivers,
+            "installer_post_setup_drivers": installer_post_setup_drivers,
             "driver_dirs": {drv: drivers_map[drv] for drv in drivers},
         }
         resolved_list.append(profile)
@@ -281,6 +323,10 @@ def cmd_show(lookup: dict[str, dict[str, Any]], args: argparse.Namespace) -> int
     if profile["aliases"]:
         print(f"Aliases:    {', '.join(profile['aliases'])}")
     print(f"Mu target:  {profile['mu_hint'] or '(none)'}")
+    print(
+        f"NVMe boot:  {profile['nvme_storage_service']} "
+        f"({profile['nvme_storage_id']}, boot_sart={profile['nvme_boot_sart']})"
+    )
     print(f"Aura hint:  {profile['aura_hint']}")
     print(f"Traits:     {', '.join(profile['traits'])}")
     print(f"\nDrivers ({profile['driver_count']}):")
@@ -311,7 +357,12 @@ def _collect_artifacts(out_dir: Path) -> dict[str, str]:
     return artifacts
 
 
-def _plan_step(repo: Path, base_out: Path, drv: str) -> dict[str, Any]:
+def _plan_step(
+    repo: Path,
+    base_out: Path,
+    drv: str,
+    profile: dict[str, Any],
+) -> dict[str, Any]:
     driver_out = base_out / drv
     driver_cli = str(repo / "tools" / "driver")
     if drv in OUT_ARG_DRIVERS:
@@ -321,7 +372,11 @@ def _plan_step(repo: Path, base_out: Path, drv: str) -> dict[str, Any]:
     else:
         cmd = [sys.executable, driver_cli, "build", drv]
         env_overrides = {"OUT_DIR": str(driver_out)}
-        display = f"OUT_DIR={driver_out} tools/driver build {drv}"
+        if drv == "nvme" and profile.get("nvme_boot_sart"):
+            env_overrides["NTASI_APPLE_NVME_INTERNAL_BOOT"] = "1"
+            env_overrides["NTASI_APPLE_NVME_BOOT_SART"] = str(profile["nvme_boot_sart"])
+        env_prefix = " ".join(f"{k}={v}" for k, v in env_overrides.items())
+        display = f"{env_prefix} tools/driver build {drv}"
     return {
         "driver": drv,
         "out_dir": str(driver_out),
@@ -382,7 +437,7 @@ def cmd_build(
         if args.out
         else (repo / "build" / "profiles" / profile["sku"]).resolve()
     )
-    steps = [_plan_step(repo, out_root, drv) for drv in drivers]
+    steps = [_plan_step(repo, out_root, drv, profile) for drv in drivers]
 
     if args.dry_run:
         if args.json:
@@ -607,6 +662,13 @@ def register_subparser(subparsers: Any) -> None:
     )
     build_p.add_argument("--json", action="store_true", help="emit JSON build plan or summary")
 
+    sign_p = profile_sub.add_parser(
+        "sign",
+        help="batch embed-sign and catalog all built drivers for a Mac SKU",
+    )
+    sign_p.add_argument("sku", help="board SKU (e.g. j516c, j813) or alias (case-insensitive)")
+    sign_p.add_argument("arguments", nargs=argparse.REMAINDER)
+
 
 def dispatch(
     repo: Path,
@@ -626,4 +688,11 @@ def dispatch(
         return cmd_show(lookup, args)
     if args.profile_action == "build":
         return cmd_build(repo, lookup, env, args)
+    if args.profile_action == "sign":
+        profile = resolve_sku(args.sku, lookup)
+        tool = repo / "tools" / "internal" / "driver" / "batch-sign-and-catalog.py"
+        if not tool.is_file():
+            raise SystemExit(f"missing batch signing tool: {tool}")
+        cmd = [sys.executable, str(tool), "--sku", profile["sku"], *args.arguments]
+        return subprocess.run(cmd, cwd=repo, env=env).returncode
     raise SystemExit(f"unknown profile action: {args.profile_action}")
