@@ -278,6 +278,7 @@ typedef struct { HANDLE hContext; D3DGPU_PHYSICAL_ADDRESS Address; UINT NumEntri
 
 /* The portable cores the real code calls (linked, not modelled). */
 #include "agxw_contract.h"
+#include "agxw_diagnostics.h"
 #include "agxw_paging.h"
 #include "agxw_context.h"
 #include "agxw_vm.h"

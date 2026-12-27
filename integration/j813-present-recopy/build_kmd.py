@@ -23,7 +23,7 @@ HEADER_INLINES = {'AgxwDiagnosticsCountersEnabled', 'AgxwDisplayAccountWait', 'A
                   'AgxwDiagnosticsLevel', 'AgxwKmdWaitBegin', 'AgxwKmdWaitExpired', 'AgxwKmdWaitStep',
                   'AgxwKmdWaitDone'}
 MEMORY_REAL = ['AgxwStandardSnapshotAccount']
-CORE_INCLUDES = ['agx_time.h', 'agxw_unified_snapshot_copy.h', 'agxw_unified_snapshot_slot.h', 'agxw_contract.h', 'agxw_completion.h', 'agxw_clock.h', 'agxw_cdd_copy.h',
+CORE_INCLUDES = ['agx_time.h', 'agxw_unified_snapshot_copy.h', 'agxw_unified_snapshot_slot.h', 'agxw_contract.h', 'agxw_diagnostics.h', 'agxw_completion.h', 'agxw_clock.h', 'agxw_cdd_copy.h',
                  'agxw_kmd_wait.h', 'agxw_unified_admission.h', 'agxw_memory.h', 'agxw_startmode.h',
                  'agxw_resources.h', 'agxw_unified_resources.h', 'agxw_lifecycle.h', 'agxw_profile.h']
 ORIGIN_INCLUDES = ['agxw_unified_refill_origin.h']

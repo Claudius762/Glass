@@ -44,7 +44,6 @@ C_SOURCES = [
     ROOT / "drivers/AppleAgxWddm/core/agxw_g14_v27_2_job.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_g18_job.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_g16x_job.c",
-    ROOT / "drivers/AppleAgxWddm/core/agxw_agx3_mc.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_agx3_translate.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_agx3_compute.c",
     ROOT / "drivers/AppleAgxWddm/core/agxw_agx3_refusal.c",
