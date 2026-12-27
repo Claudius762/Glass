@@ -856,8 +856,8 @@ static BOOLEAN AgxwG17rComputeTouchesQueries(const uint8_t *Payload, size_t Byte
 
 static BOOLEAN AgxwG17rIsV27Recoverable(const struct agxw_g17_boot *Boot)
 {
-    return Boot != NULL && (Boot->config.is_g15c != 0u || Boot->config.is_g14_v27_2 != 0u ||
-                            Boot->config.is_g16x != 0u || Boot->config.is_g18g != 0u);
+    const struct agxw_boot_backend_ops *be = agxw_boot_ops(Boot);
+    return be != NULL && be->is_v27_recoverable != 0u;
 }
 
 /* Every chip whose stopped GPU can be started again in place: the ones above,
@@ -870,98 +870,49 @@ static BOOLEAN AgxwG17rCanRecover(const struct agxw_g17_boot *Boot)
 
 static struct agxw_g15_recover_diag *AgxwG17rV27RecoverDiag(struct agxw_g17_boot *Boot)
 {
-    if (Boot == NULL)
-        return NULL;
-    if (Boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_boot_recover_diag(Boot);
-    if (Boot->config.is_g15c != 0u)
-        return agxw_g15_boot_recover_diag(Boot);
-    return NULL;
+    const struct agxw_boot_backend_ops *be = agxw_boot_ops(Boot);
+    return (be != NULL && be->recover_diag != NULL) ? be->recover_diag(Boot) : NULL;
 }
 
 static uint32_t AgxwG17rV27Phase(const struct agxw_g17_boot *Boot)
 {
-    if (Boot == NULL)
-        return 0u;
-    if (Boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_boot_phase(Boot);
-    if (Boot->config.is_g15c != 0u)
-        return agxw_g15_boot_phase(Boot);
-    return 0u;
+    const struct agxw_boot_backend_ops *be = agxw_boot_ops(Boot);
+    return (be != NULL && be->phase != NULL) ? be->phase(Boot) : 0u;
 }
 
 static BOOLEAN AgxwG17rV27Halted(struct agxw_g17_boot *Boot)
 {
-    if (Boot == NULL)
-        return FALSE;
-    if (Boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_boot_halted(Boot) != 0;
-    if (Boot->config.is_g15c != 0u)
-        return agxw_g15_boot_halted(Boot) != 0;
-    /* A halt stays reported by the poll until it is answered. */
-    if (agxw_g17_boot_recoverable(Boot))
-        return agxw_g17_boot_poll(Boot) != 0;
-    return FALSE;
+    const struct agxw_boot_backend_ops *be = agxw_boot_ops(Boot);
+    return (be != NULL && be->halted != NULL) ? (be->halted(Boot) != 0) : FALSE;
 }
 
 static int AgxwG17rV27BootRecover(struct agxw_g17_boot *Boot)
 {
-    if (Boot == NULL)
-        return AGXW_G17_BOOT_ERR_STATE;
-    if (Boot->config.is_g18g != 0u)
-        return agxw_g18_boot_recover(Boot, 1, NULL, NULL);
-    if (Boot->config.is_g16x != 0u)
-        return agxw_g16x_boot_recover(Boot, 0, NULL, NULL);
-    if (Boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_boot_recover(Boot, 0, NULL, NULL);
-    if (Boot->config.is_g15c != 0u)
-        return agxw_g15_boot_recover(Boot, 0, NULL, NULL);
-    if (agxw_g17_boot_recoverable(Boot))
-        return agxw_g17_boot_recover(Boot, NULL, NULL);
-    return AGXW_G17_BOOT_ERR_STATE;
+    const struct agxw_boot_backend_ops *be = agxw_boot_ops(Boot);
+    return (be != NULL && be->recover != NULL) ? be->recover(Boot) : AGXW_G17_BOOT_ERR_STATE;
 }
 
 static int AgxwG17rV27JobRecover(struct agxw_g17_job *Job)
 {
     if (Job == NULL || Job->boot == NULL)
         return AGXW_G17_JOB_ERR_STATE;
-    if (Job->boot->config.is_g18g != 0u)
-        return agxw_g18_job_recover(Job);
-    if (Job->boot->config.is_g16x != 0u)
-        return agxw_g16x_job_recover(Job);
-    if (Job->boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_job_recover(Job);
-    if (Job->boot->config.is_g15c != 0u)
-        return agxw_g15_job_recover(Job);
-    if (agxw_g17_boot_recoverable(Job->boot))
-        return agxw_g17_job_recover(Job);
-    return AGXW_G17_JOB_ERR_STATE;
+    return agxw_job_ops(Job)->recover(Job);
 }
 
 static VOID AgxwG17rV27JobFailStop(struct agxw_g17_job *Job, int Result, uint64_t Detail)
 {
+    const struct agxw_job_backend_ops *be;
     if (Job == NULL || Job->boot == NULL)
         return;
-    if (Job->boot->config.is_g14_v27_2 != 0u)
-        agxw_g14_v27_2_job_fail_stop(Job, Result, Detail);
-    else if (Job->boot->config.is_g15c != 0u)
-        agxw_g15_job_fail_stop(Job, Result, Detail);
-    else if (agxw_g17_boot_recoverable(Job->boot))
-        agxw_g17_job_fail_stop(Job, Result);
+    be = agxw_job_ops(Job);
+    if (be->fail_stop != NULL)
+        be->fail_stop(Job, Result, Detail);
 }
 
 static int AgxwG17rV27JobService(struct agxw_g17_job *Job, uint64_t *Tag)
 {
     if (Job == NULL || Job->boot == NULL)
         return AGXW_G17_JOB_ERR_STATE;
-    if (Job->boot->config.is_g18g != 0u)
-        return agxw_g18_job_service(Job, Tag);
-    if (Job->boot->config.is_g16x != 0u)
-        return agxw_g16x_job_service(Job, Tag);
-    if (Job->boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_job_service(Job, Tag);
-    if (Job->boot->config.is_g15c != 0u)
-        return agxw_g15_job_service(Job, Tag);
     return agxw_g17_job_service(Job, Tag);
 }
 
@@ -979,24 +930,21 @@ typedef struct _AGXW_G17R_RECOVERY_RECORD {
 
 static VOID AgxwG17rV27CopyXray(const struct agxw_g17_boot *Boot, uint8_t *Dst, size_t Cap)
 {
-    if (Boot == NULL)
-        return;
-    if (Boot->config.is_g14_v27_2 != 0u)
-        agxw_g14_v27_2_boot_copy_xray(Boot, Dst, Cap);
-    else if (Boot->config.is_g15c != 0u)
-        agxw_g15_boot_copy_xray(Boot, Dst, Cap);
+    const struct agxw_boot_backend_ops *be = agxw_boot_ops(Boot);
+    if (be != NULL && be->copy_xray != NULL)
+        be->copy_xray(Boot, Dst, Cap);
 }
 
 static uint32_t AgxwG17rV27CopyFaultWorkRegs(const struct agxw_g17_job *Job, uint8_t *Dst,
                                              size_t Cap, uint32_t *OutLen)
 {
+    const struct agxw_job_backend_ops *be;
     if (Job == NULL || Job->boot == NULL)
         return 0u;
-    if (Job->boot->config.is_g14_v27_2 != 0u)
-        return agxw_g14_v27_2_job_copy_fault_work_regs(Job, Dst, Cap, OutLen);
-    if (Job->boot->config.is_g15c != 0u)
-        return agxw_g15_job_copy_fault_work_regs(Job, Dst, Cap, OutLen);
-    return 0u;
+    be = agxw_job_ops(Job);
+    return (be->copy_fault_work_regs != NULL)
+               ? be->copy_fault_work_regs(Job, Dst, Cap, OutLen)
+               : 0u;
 }
 
 static uint64_t AgxwG17rProfileVaLimit(const AGXW_G17R_STATE *St)
@@ -2240,11 +2188,8 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
          * and G13/G14 v27.2 GLOBALS + Power), with DriverKey overrides for live tuning. */
         if (St->Boot != NULL)
         {
-            const BOOLEAN isM5 =
-                (St->Boot->config.is_g15c == 0u &&
-                 St->Boot->config.is_g14_v27_2 == 0u &&
-                 St->Boot->config.is_g18g == 0u &&
-                 St->Boot->config.is_g16x == 0u);
+            const struct agxw_boot_backend_ops *be = agxw_boot_ops(St->Boot);
+            const BOOLEAN isM5 = (be != NULL && be->is_m5_regionc_dvfs != 0u);
             ULONG pCap = 0u;
             ULONG pwrCap = 0u;
             ULONG regVal = 0u;
@@ -2271,16 +2216,7 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
                 ULONG basePwr = St->Boot->default_max_power_mw;
 
                 if (basePs == 0u)
-                {
-                    if (St->Boot->config.is_g14_v27_2 != 0u)
-                        basePs = 600u;
-                    else if (St->Boot->config.is_g15c != 0u)
-                        basePs = 800u;
-                    else if (St->Boot->config.is_g16x != 0u)
-                        basePs = 1000u;
-                    else
-                        basePs = 1300u; /* G18G */
-                }
+                    basePs = (be != NULL) ? be->default_pstate_cap_fallback : 1200u;
                 if (psPct < 100u)
                 {
                     pCap = (((basePs * psPct) / 100u + 50u) / 100u) * 100u;
@@ -12713,12 +12649,10 @@ VOID AgxwG17RenderService(PAGXW_ADAPTER Adapter)
             LONG thermLvl = InterlockedCompareExchange(&st->ThermalLevel, 0, 0);
             LONG dieDc = InterlockedCompareExchange(&st->DieTempDeciC, 0, 0);
             LONG actPs = InterlockedCompareExchange(&st->LastActualPstate, 0, 0);
+            const struct agxw_boot_backend_ops *coolBe = agxw_boot_ops(st->Boot);
             BOOLEAN m5DvfsHolding =
                 (thermLvl >= 1 &&
-                 st->Boot != NULL && st->Boot->config.is_g15c == 0u &&
-                 st->Boot->config.is_g14_v27_2 == 0u &&
-                 st->Boot->config.is_g18g == 0u &&
-                 st->Boot->config.is_g16x == 0u &&
+                 coolBe != NULL && coolBe->is_m5_regionc_dvfs != 0u &&
                  actPs > 0 && actPs <= 11);
             LONGLONG cool100ns = 0;
 

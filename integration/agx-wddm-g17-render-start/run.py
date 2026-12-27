@@ -118,7 +118,8 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     core = ROOT / "drivers/AppleAgxWddm/core"
     uat = ROOT / "drivers/AppleAgxWddm/legacy-cores/agx-uat-core"
-    cores = [core / n for n in ("agxw_agx3_boot.c", "agxw_agx3_graph.c", "agxw_kernel_uat.c",
+    cores = [core / n for n in ("agxw_boot_common.c", "agxw_rtkit_common.c",
+                                "agxw_agx3_boot.c", "agxw_agx3_graph.c", "agxw_kernel_uat.c",
                                 "agxw_paging.c", "agxw_profile.c", "agxw_contract.c",
                                 "agxw_vm.c", "agxw_memory.c")] + [uat / "agx_uat.c"]
     sources = [HERE / n for n in ("replay.c", "run.py", "decode-ddi-journal.py",
