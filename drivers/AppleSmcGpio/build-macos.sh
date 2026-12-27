@@ -12,7 +12,7 @@ aurora_kmdf_build_driver AppleSmcGpio "$driver/AppleSmcGpio.inx" \
     "$driver/AppleSmcGpioCore.c" \
     "$driver/AppleSmcGpio.c" \
     "$driver/../AppleSmc/AppleSmcCore.c" \
-    "$driver/AppleSmcGpioSession.c" \
+    "$driver/../AppleSmc/AppleSmcSessionCore.c" \
     "$driver/AppleSmcGpioHw.c" \
     "$driver/../AppleRtkit/AppleAscCore.c" \
     "$driver/../AppleRtkit/AppleRtkitCore.c" \

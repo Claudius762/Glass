@@ -38,6 +38,7 @@
  * dxgkrnl may call ResetFromTimeout synchronously from DxgkCbNotifyInterrupt.
  */
 #include "AppleAgxWddm.h"
+#include "../../../common/smc/AppleSmcClient.h"
 #include "agxw_agx3_boot.h"
 #include "agxw_agx3_job.h"
 #include "agxw_agx3_refusal.h"
@@ -599,9 +600,7 @@ typedef struct _AGXW_G17R_STATE {
     volatile LONG SmcPollPending;
     volatile LONG SmcPollStopping;
     PIO_WORKITEM SmcPollWorkItem;
-    HANDLE SmcHandle;            /* cached AppleSmcGpio handle (worker-owned) */
-    PFILE_OBJECT SmcFileObj;
-    PDEVICE_OBJECT SmcDevObj;
+    APPLE_SMC_CLIENT SmcClient;  /* cached AppleSmcGpio handle (worker-owned) */
     /* Universal ApplePmp (GUID_DEVINTERFACE_APPLE_PMP) async client state */
     PIO_WORKITEM PmpWorkItem;
     volatile LONG PmpWorkPending;
@@ -1930,10 +1929,6 @@ static VOID AgxwG17rWriteBoot2Counts(AGXW_G17R_STATE *St, HANDLE Key)
 
 /* 0.48.0.0: Pure-integer IEEE-754 binary32 -> deci-Celsius (no kernel FPU)
  * and passive 1 Hz SMC GPU temperature/thermal-cap reader (Tg04 + TVD0). */
-static const GUID AgxwG17rSmcGuid = {
-    0x7f3ea6f2u, 0x96a4u, 0x4c0fu,
-    { 0xb6u, 0xa8u, 0x2au, 0x8au, 0x55u, 0xe0u, 0xbeu, 0x26u }
-};
 
 /* GUID_DEVINTERFACE_APPLE_PMP ({c94a6e71-41b3-4f82-9e55-8a31d7f04b12}) */
 static const GUID AgxwG17rPmpGuid = {
@@ -1967,50 +1962,6 @@ typedef struct _AGXW_PMP_BUSY_IN {
     UINT32 Reserved;
 } AGXW_PMP_BUSY_IN;
 #pragma pack(pop)
-
-typedef struct _AGXW_G17R_SMC_IN {
-    ULONG Version;
-    ULONG Function;
-    UCHAR Key[4];
-    ULONG Size;
-    ULONG FanIndex;
-    ULONG TargetRpmBits;
-} AGXW_G17R_SMC_IN;
-
-typedef struct _AGXW_G17R_SMC_OUT {
-    ULONG SessionUp;
-    ULONG Crashed;
-    ULONGLONG ShmemAddress;
-    ULONG NotificationCount;
-    ULONG LastResultCode;
-    ULONGLONG ConnectedMask;
-    ULONG Size;
-    UCHAR Data[32];
-    ULONG KeySize;
-    UCHAR KeyTypeCode[4];
-    ULONG KeyFlags;
-} AGXW_G17R_SMC_OUT;
-
-static BOOLEAN AgxwG17rSmcFloatToDeciC(ULONG Bits, LONG *OutDeciC)
-{
-    ULONG sign = (Bits >> 31) & 1u;
-    LONG expRaw = (LONG)((Bits >> 23) & 0xFFu);
-    ULONG frac = Bits & 0x7FFFFFu;
-    LONG exp;
-    ULONGLONG sig, deci;
-
-    if (OutDeciC == NULL || sign != 0u || expRaw == 0 || expRaw == 0xFF)
-        return FALSE;
-    exp = expRaw - 127;
-    if (exp < 2 || exp > 8)
-        return FALSE;
-    sig = (1ULL << 23) | (ULONGLONG)frac;
-    deci = (((sig * 10ULL) << (ULONG)exp) + (1ULL << 22)) >> 23;
-    if (deci < 50ULL || deci > 1350ULL)
-        return FALSE;
-    *OutDeciC = (LONG)deci;
-    return TRUE;
-}
 
 static BOOLEAN AgxwG17rSmcFloatToScaled(ULONG Bits, ULONG Scale, ULONG MaxOut, ULONG *OutVal)
 {
@@ -2053,41 +2004,22 @@ static BOOLEAN AgxwG17rReadSmcFloatBits(PFILE_OBJECT FileObj, PDEVICE_OBJECT Dev
                                         const char Key[4], ULONG *OutBits,
                                         BOOLEAN *OutIoctlFailed)
 {
-    AGXW_G17R_SMC_IN inBuf;
-    AGXW_G17R_SMC_OUT outBuf;
-    IO_STATUS_BLOCK iosb;
-    KEVENT evt;
-    PIRP irp;
+    APPLE_SMCGPIO_DIAG_IN inBuf;
+    APPLE_SMCGPIO_DIAG_OUT outBuf;
     NTSTATUS status;
 
     if (OutIoctlFailed != NULL)
         *OutIoctlFailed = FALSE;
     RtlZeroMemory(&inBuf, sizeof(inBuf));
-    RtlZeroMemory(&outBuf, sizeof(outBuf));
-    inBuf.Version = 3u;
-    inBuf.Function = 2u; /* APPLE_SMCGPIO_DIAG_READ_KEY */
+    inBuf.Version = APPLE_SMCGPIO_DIAG_VERSION;
+    inBuf.Function = APPLE_SMCGPIO_DIAG_READ_KEY;
     inBuf.Key[0] = (UCHAR)Key[0];
     inBuf.Key[1] = (UCHAR)Key[1];
     inBuf.Key[2] = (UCHAR)Key[2];
     inBuf.Key[3] = (UCHAR)Key[3];
     inBuf.Size = 4u;
 
-    KeInitializeEvent(&evt, NotificationEvent, FALSE);
-    irp = IoBuildDeviceIoControlRequest(0x480008u, DevObj, &inBuf, sizeof(inBuf),
-                                        &outBuf, sizeof(outBuf), FALSE, &evt, &iosb);
-    if (irp == NULL)
-    {
-        if (OutIoctlFailed != NULL)
-            *OutIoctlFailed = TRUE;
-        return FALSE;
-    }
-    IoGetNextIrpStackLocation(irp)->FileObject = FileObj;
-    status = IoCallDriver(DevObj, irp);
-    if (status == STATUS_PENDING)
-    {
-        (VOID)KeWaitForSingleObject(&evt, Executive, KernelMode, FALSE, NULL);
-        status = iosb.Status;
-    }
+    status = AppleSmcClientCallIrp(DevObj, FileObj, &inBuf, &outBuf, 0u);
     if (!NT_SUCCESS(status))
     {
         if (OutIoctlFailed != NULL && status != STATUS_UNSUCCESSFUL)
@@ -2106,9 +2038,14 @@ static BOOLEAN AgxwG17rReadSmcKeyTemp(PFILE_OBJECT FileObj, PDEVICE_OBJECT DevOb
                                      BOOLEAN *OutIoctlFailed)
 {
     ULONG bits = 0u;
+    int32_t dc = 0;
+
     if (!AgxwG17rReadSmcFloatBits(FileObj, DevObj, Key, &bits, OutIoctlFailed))
         return FALSE;
-    return AgxwG17rSmcFloatToDeciC(bits, OutDeciC);
+    if (!AppleSmcFloatBitsToDeciC((uint32_t)bits, &dc) || dc > 1350)
+        return FALSE;
+    *OutDeciC = (LONG)dc;
+    return TRUE;
 }
 
 /* PASSIVE_LEVEL only; called exclusively by the serialized SMC worker or
@@ -2117,17 +2054,7 @@ static VOID AgxwG17rCloseSmcHandle(AGXW_G17R_STATE *St)
 {
     if (St == NULL)
         return;
-    if (St->SmcFileObj != NULL)
-    {
-        ObDereferenceObject(St->SmcFileObj);
-        St->SmcFileObj = NULL;
-    }
-    St->SmcDevObj = NULL;
-    if (St->SmcHandle != NULL)
-    {
-        ZwClose(St->SmcHandle);
-        St->SmcHandle = NULL;
-    }
+    AppleSmcClientClose(&St->SmcClient);
 }
 
 /* PASSIVE_LEVEL, DelayedWorkQueue worker only (serialized by SmcPollPending).
@@ -2147,44 +2074,14 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
     now = KeQueryInterruptTime();
     (VOID)InterlockedExchange64(&St->LastSmcPoll, (LONG64)now);
 
-    if (St->SmcHandle == NULL)
+    if (!St->SmcClient.Open)
     {
-        PZZWSTR links = NULL;
-        if (NT_SUCCESS(IoGetDeviceInterfaces(&AgxwG17rSmcGuid, NULL, 0u, &links)) &&
-            links != NULL && links[0] != L'\0')
-        {
-            UNICODE_STRING path;
-            OBJECT_ATTRIBUTES oa;
-            IO_STATUS_BLOCK iosb;
-            HANDLE handle = NULL;
-            PFILE_OBJECT fileObj = NULL;
-
-            RtlInitUnicodeString(&path, links);
-            InitializeObjectAttributes(&oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                                       NULL, NULL);
-            if (NT_SUCCESS(ZwCreateFile(&handle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-                                        &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
-                                        FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u)))
-            {
-                if (NT_SUCCESS(ObReferenceObjectByHandle(handle, 0, *IoFileObjectType, KernelMode,
-                                                         (PVOID *)&fileObj, NULL)))
-                {
-                    St->SmcHandle = handle;
-                    St->SmcFileObj = fileObj;
-                    St->SmcDevObj = IoGetRelatedDeviceObject(fileObj);
-                }
-                else
-                {
-                    ZwClose(handle);
-                }
-            }
-        }
-        if (links != NULL)
-            ExFreePool(links);
+        (VOID)AppleSmcClientOpen(&St->SmcClient,
+                                 GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
+                                 TRUE);
     }
 
-    if (St->SmcFileObj != NULL && St->SmcDevObj != NULL)
+    if (St->SmcClient.FileObject != NULL && St->SmcClient.DeviceObject != NULL)
     {
         static const char *const kGpuKeys[] = { "Tg04", "Tg0C", "Tg16", "Tg21", "Tg33" };
         /* Live die/fabric sensors (deliberately exclude boot-latched peak-hold
@@ -2198,7 +2095,7 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
         {
             LONG dc = 0;
             BOOLEAN fail = FALSE;
-            if (AgxwG17rReadSmcKeyTemp(St->SmcFileObj, St->SmcDevObj, kGpuKeys[i], &dc, &fail))
+            if (AgxwG17rReadSmcKeyTemp(St->SmcClient.FileObject, St->SmcClient.DeviceObject, kGpuKeys[i], &dc, &fail))
             {
                 if (!gotGpu || dc > gpuDc)
                     gpuDc = dc;
@@ -2211,7 +2108,7 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
         {
             LONG dc = 0;
             BOOLEAN fail = FALSE;
-            if (AgxwG17rReadSmcKeyTemp(St->SmcFileObj, St->SmcDevObj, kDieKeys[i], &dc, &fail))
+            if (AgxwG17rReadSmcKeyTemp(St->SmcClient.FileObject, St->SmcClient.DeviceObject, kDieKeys[i], &dc, &fail))
             {
                 if (!gotDie || dc > dieDc)
                     dieDc = dc;
@@ -2229,25 +2126,25 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
             gotGpu = TRUE;
         }
         /* Read live fan RPMs (F0Ac/F1Ac) and max rated RPM (F0Mx/F1Mx) + PSTR power. */
-        if (AgxwG17rReadSmcFloatBits(St->SmcFileObj, St->SmcDevObj, "F0Ac", &bits, NULL) &&
+        if (AgxwG17rReadSmcFloatBits(St->SmcClient.FileObject, St->SmcClient.DeviceObject, "F0Ac", &bits, NULL) &&
             AgxwG17rSmcFloatToScaled(bits, 1u, 20000u, &val) && val > maxFan)
             maxFan = val;
-        if (AgxwG17rReadSmcFloatBits(St->SmcFileObj, St->SmcDevObj, "F1Ac", &bits, NULL) &&
+        if (AgxwG17rReadSmcFloatBits(St->SmcClient.FileObject, St->SmcClient.DeviceObject, "F1Ac", &bits, NULL) &&
             AgxwG17rSmcFloatToScaled(bits, 1u, 20000u, &val) && val > maxFan)
             maxFan = val;
         (VOID)InterlockedExchange(&St->SmcFanRpm, (LONG)maxFan);
         if (InterlockedCompareExchange(&St->SmcMaxFanRpm, 0, 0) == 0)
         {
-            if (AgxwG17rReadSmcFloatBits(St->SmcFileObj, St->SmcDevObj, "F0Mx", &bits, NULL) &&
+            if (AgxwG17rReadSmcFloatBits(St->SmcClient.FileObject, St->SmcClient.DeviceObject, "F0Mx", &bits, NULL) &&
                 AgxwG17rSmcFloatToScaled(bits, 1u, 20000u, &val) && val > maxFanCap)
                 maxFanCap = val;
-            if (AgxwG17rReadSmcFloatBits(St->SmcFileObj, St->SmcDevObj, "F1Mx", &bits, NULL) &&
+            if (AgxwG17rReadSmcFloatBits(St->SmcClient.FileObject, St->SmcClient.DeviceObject, "F1Mx", &bits, NULL) &&
                 AgxwG17rSmcFloatToScaled(bits, 1u, 20000u, &val) && val > maxFanCap)
                 maxFanCap = val;
             if (maxFanCap != 0u)
                 (VOID)InterlockedExchange(&St->SmcMaxFanRpm, (LONG)maxFanCap);
         }
-        if (AgxwG17rReadSmcFloatBits(St->SmcFileObj, St->SmcDevObj, "PSTR", &bits, NULL) &&
+        if (AgxwG17rReadSmcFloatBits(St->SmcClient.FileObject, St->SmcClient.DeviceObject, "PSTR", &bits, NULL) &&
             AgxwG17rSmcFloatToScaled(bits, 10u, 5000u, &val))
             (VOID)InterlockedExchange(&St->SmcPowerDeciW, (LONG)val);
 

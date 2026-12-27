@@ -18,9 +18,7 @@
 #include "AppleCpuFreqCore.h"
 #include "AppleCpuFreqPepIoctl.h"
 #include "AppleSocSleepGateCore.h"
-#include "../AppleSmcGpio/AppleSmcGpioIoctl.h"
-
-#define IOCTL_GPIO_CONTROLLER_SPECIFIC_FUNCTION_RAW 0x480008u
+#include "../../common/smc/AppleSmcClient.h"
 
 /* Aura HV capability query & deep-retention / SoC deep-sleep HVC contract. */
 #define HV_FB_SHADOW_CTL_MAGIC      0x4155524146424354ULL /* "AURAFBCT" */
@@ -44,11 +42,6 @@
 #define HV_AURASLP_STATS            4ULL
 #define HV_DEEP_WFI_MAGIC           0x4155524144574649ULL /* "AURADWFI" */
 #define HV_DEEP_WFI_ENTER           1ULL
-
-static const GUID kAppleSmcInterfaceGuid = {
-    0x7f3ea6f2u, 0x96a4u, 0x4c0fu,
-    { 0xb6u, 0xa8u, 0x2au, 0x8au, 0x55u, 0xe0u, 0xbeu, 0x26u }
-};
 
 #define APPLE_PEP_DPM_LOW_POWER_EPOCH 0x18u
 typedef struct _APPLE_PEP_LOW_POWER_EPOCH {
@@ -1509,27 +1502,7 @@ SmcDiagCall(
     const APPLE_SMCGPIO_DIAG_IN *InBuf,
     APPLE_SMCGPIO_DIAG_OUT *OutBuf)
 {
-    KEVENT evt;
-    IO_STATUS_BLOCK iosb;
-    PIRP irp;
-    NTSTATUS status;
-
-    RtlZeroMemory(OutBuf, sizeof(*OutBuf));
-    KeInitializeEvent(&evt, NotificationEvent, FALSE);
-    irp = IoBuildDeviceIoControlRequest(
-        IOCTL_GPIO_CONTROLLER_SPECIFIC_FUNCTION_RAW,
-        DevObj, (PVOID)InBuf, sizeof(*InBuf), OutBuf, sizeof(*OutBuf),
-        FALSE, &evt, &iosb);
-    if (irp == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
-
-    IoGetNextIrpStackLocation(irp)->FileObject = FileObj;
-    status = IoCallDriver(DevObj, irp);
-    if (status == STATUS_PENDING) {
-        (VOID)KeWaitForSingleObject(&evt, Executive, KernelMode, FALSE, NULL);
-        status = iosb.Status;
-    }
-    return status;
+    return AppleSmcClientCallIrp(DevObj, FileObj, InBuf, OutBuf, 0u);
 }
 
 static BOOLEAN
@@ -1729,14 +1702,13 @@ ThermalMonitorThread(PVOID Context)
 {
     const APPLE_CPUFREQ_THERMAL_CFG *cfg = &gProfile->Thermal;
     APPLE_CPUFREQ_THERMAL_SENSOR_SET sensorSet;
-    HANDLE smcHandle = NULL;
-    PFILE_OBJECT smcFile = NULL;
-    PDEVICE_OBJECT smcDev = NULL;
+    APPLE_SMC_CLIENT smc;
     BOOLEAN haveValidDie = FALSE;
     LARGE_INTEGER delay;
 
     UNREFERENCED_PARAMETER(Context);
     RtlZeroMemory(&sensorSet, sizeof(sensorSet));
+    AppleSmcClientInit(&smc);
     AppleCpuFreqThermalInit(&gThermal, gProfile);
 
     /* Wait 10 s after boot before probing SMC (AppleSmcGpio loads in PnP). */
@@ -1754,63 +1726,34 @@ ThermalMonitorThread(PVOID Context)
                                         KernelMode, FALSE, NULL);
             continue;
         }
-        if (smcHandle == NULL) {
-            PZZWSTR links = NULL;
-            if (NT_SUCCESS(IoGetDeviceInterfaces(
-                    &kAppleSmcInterfaceGuid, NULL, 0u, &links)) &&
-                links != NULL && links[0] != L'\0') {
-                UNICODE_STRING path;
-                OBJECT_ATTRIBUTES oa;
-                IO_STATUS_BLOCK iosb;
-                RtlInitUnicodeString(&path, links);
-                InitializeObjectAttributes(
-                    &oa, &path, OBJ_CASE_INSENSITIVE | OBJ_KERNEL_HANDLE,
-                    NULL, NULL);
-                if (NT_SUCCESS(ZwCreateFile(
-                        &smcHandle, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE,
-                        &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
-                        FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0u))) {
-                    if (NT_SUCCESS(ObReferenceObjectByHandle(
-                            smcHandle, 0, *IoFileObjectType, KernelMode,
-                            (PVOID *)&smcFile, NULL))) {
-                        APPLE_PEP_SMC_CTX smcCtx;
-                        smcDev = IoGetRelatedDeviceObject(smcFile);
-                        smcCtx.FileObj = smcFile;
-                        smcCtx.DevObj = smcDev;
-                        haveValidDie = FALSE;
-                        if (AppleCpuFreqThermalProbeKeys(gProfile, SmcKeyExistsCb,
-                                                         &smcCtx, &sensorSet)) {
-                            ThermalTraceProbe(&sensorSet);
-                            InterlockedExchange(&gSmcConnected, 1);
-                        } else {
-                            ThermalTraceProbe(&sensorSet);
-                            ObDereferenceObject(smcFile);
-                            ZwClose(smcHandle);
-                            smcFile = NULL;
-                            smcDev = NULL;
-                            smcHandle = NULL;
-                            InterlockedExchange(&gSmcConnected, 0);
-                            ReclampUnmanagedThermalDomains();
-                        }
-                    } else {
-                        ZwClose(smcHandle);
-                        smcHandle = NULL;
-                    }
+        if (!smc.Open) {
+            if (NT_SUCCESS(AppleSmcClientOpen(
+                    &smc, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, TRUE))) {
+                APPLE_PEP_SMC_CTX smcCtx;
+                smcCtx.FileObj = smc.FileObject;
+                smcCtx.DevObj = smc.DeviceObject;
+                haveValidDie = FALSE;
+                if (AppleCpuFreqThermalProbeKeys(gProfile, SmcKeyExistsCb,
+                                                 &smcCtx, &sensorSet)) {
+                    ThermalTraceProbe(&sensorSet);
+                    InterlockedExchange(&gSmcConnected, 1);
+                } else {
+                    ThermalTraceProbe(&sensorSet);
+                    AppleSmcClientClose(&smc);
+                    InterlockedExchange(&gSmcConnected, 0);
+                    ReclampUnmanagedThermalDomains();
                 }
             }
-            if (links != NULL)
-                ExFreePool(links);
         }
 
-        if (smcHandle != NULL && smcFile != NULL && smcDev != NULL) {
+        if (smc.Open && smc.FileObject != NULL && smc.DeviceObject != NULL) {
             APPLE_PEP_SMC_CTX smcCtx;
             APPLE_CPUFREQ_THERMAL_SAMPLE sample;
             BOOLEAN pollOk;
             ULONG i;
 
-            smcCtx.FileObj = smcFile;
-            smcCtx.DevObj = smcDev;
+            smcCtx.FileObj = smc.FileObject;
+            smcCtx.DevObj = smc.DeviceObject;
             pollOk = AppleCpuFreqThermalPollSensors(&sensorSet, SmcKeyReadCb,
                                                     &smcCtx, &sample) ? TRUE : FALSE;
 
@@ -1819,11 +1762,7 @@ ThermalMonitorThread(PVOID Context)
             }
 
             if (sample.ShouldReconnect) {
-                ObDereferenceObject(smcFile);
-                ZwClose(smcHandle);
-                smcFile = NULL;
-                smcDev = NULL;
-                smcHandle = NULL;
+                AppleSmcClientClose(&smc);
                 haveValidDie = FALSE;
                 InterlockedExchange(&gSmcConnected, 0);
                 /* Immediately re-clamp thermal-gated turbo (e.g. T8103 P13..P15 -> P12)
@@ -1877,8 +1816,8 @@ ThermalMonitorThread(PVOID Context)
                 if (InterlockedCompareExchange(&gSystemSuspended, 0, 0) == 0) {
                     ULONG pkgMw = 0u;
                     BOOLEAN lpmOn = (InterlockedCompareExchange(&gLowPowerActive, 0, 0) != 0);
-                    if (SmcReadPowerMw(smcFile, smcDev, "PPSM", &pkgMw) ||
-                        SmcReadPowerMw(smcFile, smcDev, "PSTR", &pkgMw)) {
+                    if (SmcReadPowerMw(smc.FileObject, smc.DeviceObject, "PPSM", &pkgMw) ||
+                        SmcReadPowerMw(smc.FileObject, smc.DeviceObject, "PSTR", &pkgMw)) {
                         InterlockedExchange(&gLowPowerPkgMw, (LONG)pkgMw);
                     }
                     if (lpmOn && gLowPowerTargetMw > 0u && pkgMw > 0u) {

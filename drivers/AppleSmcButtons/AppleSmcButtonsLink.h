@@ -4,8 +4,8 @@
 #include <ntddk.h>
 #include <wdf.h>
 
-#include "../AppleSmc/AppleSmcIoctl.h"       /* GUID_DEVINTERFACE_APPLE_SMC   */
-#include "../AppleSmcGpio/AppleSmcGpioIoctl.h" /* APPLE_SMCGPIO_DIAG_*         */
+#include "../AppleSmc/AppleSmcIoctl.h"         /* GUID_DEVINTERFACE_APPLE_SMC */
+#include "../../common/smc/AppleSmcClient.h"   /* APPLE_SMC_CLIENT + DIAG_*   */
 
 /*
  * The button driver's transport to the SMC.
@@ -43,8 +43,7 @@
  */
 
 typedef struct _APPLE_SMC_BUTTONS_LINK {
-    HANDLE FileHandle;
-    PFILE_OBJECT FileObject;
+    APPLE_SMC_CLIENT Client;
     BOOLEAN Open;
 
     /* Mirrored from the last GET_STATUS. */
