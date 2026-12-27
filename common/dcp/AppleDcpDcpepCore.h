@@ -686,7 +686,7 @@ int asi_dcpep_cb_plan_build(const uint8_t *shmem, size_t shmem_size,
 
 /* ---- Pinned methods ----
  *
- * The only per-method facts drivers/AppleDcp/README.md pins with a source
+ * The only per-method facts common/dcp/README.md pins with a source
  * citation (SS2.6): these tags exist, their direction (A=call/
  * D=callback), and their name. The J414s V13.5 A407/A408 payloads and the
  * D589 common prefix are modeled above; the remaining method payloads are

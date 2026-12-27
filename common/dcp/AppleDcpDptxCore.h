@@ -10,7 +10,7 @@
  * cross-checked in the Python proxyclient tooling's endpoint table,
  * `0x2a: DCPDPTXPortEndpoint`, m1n1/proxyclient/m1n1/fw/dcp/iboot.py:208).
  * It is the endpoint that drives external DisplayPort/HDMI over Type-C
- * (`drivers/AppleDcp/README.md` SS1: "0x2a `AppleDCPDPTXRemotePort` -- DP
+ * (`common/dcp/README.md` SS1: "0x2a `AppleDCPDPTXRemotePort` -- DP
  * link-training remote calls where **DCP calls back into the AP** to drive
  * the dptx PHY", `dptx_port_ep.c:16`). Driver #14 (Display/DCP, Track A) in
  * `the driver roadmap`; builds on the AFK/EPIC ring/QE transport
@@ -22,7 +22,7 @@
  * Source: `m1n1/src/dcp/dptx_port_ep.c` / `dptx_port_ep.h`. These files
  * carry the header `// SPDX-License-Identifier: GPL-2.0-only OR MIT`
  * (`dptx_port_ep.c:1`, `dptx_port_ep.h:1`) -- dual-licensed, used here under
- * the MIT arm only, per `drivers/AppleDcp/README.md` SS6 point 7 ("use
+ * the MIT arm only, per `common/dcp/README.md` SS6 point 7 ("use
  * under MIT, but keep the dual notice when porting constants verbatim").
  * Every enum value, struct layout, and (group, command) pair below was read
  * directly from that C source (not merely from the doc's summary table) and
@@ -71,7 +71,7 @@
  *   concrete reference available; whether a macOS-26-era T6050 DCP firmware
  *   still uses this exact dispatch-index table, these exact (group, command)
  *   pairs, or these exact struct layouts is UNKNOWN pending a live capture
- *   (`drivers/AppleDcp/README.md` SS6 point 2: dptx-port support is pinned
+ *   (`common/dcp/README.md` SS6 point 2: dptx-port support is pinned
  *   to **exactly V13_5** system firmware in the one gate m1n1 checks,
  *   `dcp.c:151-155` -- T6050 is newer than that). This module ports what is
  *   VERIFIED in the source unconditionally; nothing here is version-gated
@@ -96,7 +96,7 @@
  *   (evidently different protocol-version snapshots of the same named
  *   service), not a typo either source made. Per the "fail-closed, don't
  *   invent" brief, this module models **only** the C source's values -- the
- *   ones `drivers/AppleDcp/README.md`'s own SS2.5/SS5.4 citations pin and
+ *   ones `common/dcp/README.md`'s own SS2.5/SS5.4 citations pin and
  *   this module's tests verify byte-for-byte -- and does not attempt to
  *   reconcile, merge, or guess which encoding a live T6050 firmware actually
  *   speaks. See README.md "UNKNOWN" for the full writeup.
@@ -202,7 +202,7 @@ enum asi_dcpdptx_status {
 #define ASI_DCPDPTX_TARGET_CONNECTED_BIT 15u
 
 /* Pack a connect target word. Worked vector
- * (drivers/AppleDcp/README.md SS5.4): core=0, dfp=5, die=1, connected=true
+ * (common/dcp/README.md SS5.4): core=0, dfp=5, die=1, connected=true
  * -> 0x8150. All source call sites always pass connected=true
  * (dptx_port_ep.c:149, 171); `connected` is kept as a real parameter here
  * because the bit itself is unconditionally VERIFIED (dptx_port_ep.h:46),
@@ -225,7 +225,7 @@ enum asi_dcpdptx_link_rate {
 /* =====================================================================
  * SS2. DCP->AP dispatch table (enum dptx_apcall, dptx_port_ep.h:15-41).
  * This is the index space `epic_std_service_ap_call.type` (SS3) selects on
- * -- "the dispatch table for endpoint 0x2a" drivers/AppleDcp/README.md
+ * -- "the dispatch table for endpoint 0x2a" common/dcp/README.md
  * SS2.5 pins. Exhaustive: all 25 defined indices, not just the subset the
  * doc's summary table names.
  * ===================================================================== */
@@ -303,7 +303,7 @@ int asi_dcpdptx_apcall_lookup(uint32_t idx, const struct asi_dcpdptx_apcall_entr
  * SS2b. TYPED reply (and, for SET_ACTIVE_LANE_COUNT, request) structs for
  * the dispatch indices with a real (non-echo) layout (dptx_port_ep.c:31-68).
  * Every one of these is `{u32 retcode; u8 pad[12]; value...}` shaped
- * (drivers/AppleDcp/README.md SS2.5), i.e. the value field always starts
+ * (common/dcp/README.md SS2.5), i.e. the value field always starts
  * at offset 16.
  * ===================================================================== */
 
@@ -446,7 +446,7 @@ size_t asi_dcpdptx_apcall_tiled_reply_pack(uint32_t retcode,
 
 /* struct epic_std_service_ap_call (afk.c:423-430; offsets DERIVED from the
  * PACKED field order, not independently re-verified against a live capture,
- * matching drivers/AppleDcp/README.md SS2.3's own "offsets DERIVED"
+ * matching common/dcp/README.md SS2.3's own "offsets DERIVED"
  * labeling for this struct). `type` at offset 8 is the SS2 dispatch index;
  * `len` at offset 12 is the byte length of the argument data immediately
  * following this 68-byte header (afk_epic_handle_std_service reads

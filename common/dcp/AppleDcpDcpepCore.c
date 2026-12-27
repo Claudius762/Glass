@@ -842,7 +842,7 @@ int asi_dcpep_cb_plan_build(const uint8_t *shmem, size_t shmem_size,
     return ASI_DCPEP_OK;
 }
 
-/* ---- Pinned methods (framing-level only; ipc.py, drivers/AppleDcp/README.md SS2.6) ---- */
+/* ---- Pinned methods (framing-level only; ipc.py, common/dcp/README.md SS2.6) ---- */
 
 const struct asi_dcpep_method asi_dcpep_pinned_methods[ASI_DCPEP_PINNED_METHODS_COUNT] = {
     {"A000", "late_init_signal", true}, /* ipc.py:595; payload Ver-gated (README UNKNOWN) */
