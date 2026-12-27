@@ -68,10 +68,11 @@
  * charge-control keys the firmware exposes (CHWA, a modern one-byte flag; or
  * CHLS, a legacy two-byte u16) and applies it fail-closed: the keys are
  * enumerated and width-checked via GET_KEY_INFO first, and a single bounded
- * WRITE_KEY is issued only on this explicit command -- never on start, never
- * in a loop.  See AppleSmcGpioCore.h for the percent->value mapping and its
- * Linux macsmc-power.c provenance.  If this SoC exposes neither key the
- * function fails with STATUS_NOT_SUPPORTED.
+ * WRITE_KEY is issued.  The SMC can lose the limit over a restart, so
+ * the driver keeps the last one set here (Parameters\ChargeLimitPercent) and
+ * puts it back at a start that finds no limit.  See AppleSmcGpioCore.h for
+ * the percent->value mapping and its Linux macsmc-power.c provenance.  If
+ * this SoC exposes neither key the function fails with STATUS_NOT_SUPPORTED.
  *
  * Output: the APPLIED (effective) end threshold the SMC will enforce is
  * echoed as a UINT32 in out.Data[0..3] with out.Size = 4.  For CHWA this is
