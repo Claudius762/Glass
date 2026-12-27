@@ -53,12 +53,7 @@ EXEMPT = {
 #: this test, and so does fixing one without deleting it from here.  Every
 #: entry needs the same three lines AppleDart got, with the version taken from
 #: that driver's own build script.
-KNOWN_UNREGISTERED = {
-    "AppleClk", "AppleDapf", "AppleEfuse",
-    "AppleGpio", "AppleI2c", "AppleMesaBio", "ApplePcie", "ApplePmgr",
-    "AppleSio", "AppleSpmi", "AppleTypeC", "AppleUart",
-    "AppleUsbDwc3", "AppleWdt",
-}
+KNOWN_UNREGISTERED: set[str] = set()
 
 
 def _kmdf_drivers() -> list[tuple[str, Path]]:
@@ -154,6 +149,8 @@ class KmdfInfBindingTests(unittest.TestCase):
             script = REPO / "tools" / "internal" / "driver" / (
                 "build-" + re.sub(r"(?<!^)(?=[A-Z0-9])", "-", name).lower()
                 + "-macos.sh")
+            if not script.exists():
+                script = DRIVERS / name / "build-macos.sh"
             if not script.exists():
                 continue
             build = script.read_text(encoding="utf-8")
