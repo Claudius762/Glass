@@ -38,8 +38,9 @@ M1N1_HV_TPM = (Path(os.environ["M1N1_TPM_SOURCE"]) if os.environ.get("M1N1_TPM_S
 
 # The Python mirror may import only the standard library modules below.
 ALLOWED_HOST_IMPORTS = {
-    "__future__", "hashlib", "json", "os", "pathlib", "shutil", "socket",
-    "struct", "subprocess", "tempfile", "time", "typing",
+    "__future__", "errno", "fcntl", "hashlib", "json", "os", "pathlib",
+    "shutil", "socket", "struct", "subprocess", "tempfile", "time",
+    "typing",
 }
 
 # The CRB register offsets and the wire/ACPI values, written out literally.
