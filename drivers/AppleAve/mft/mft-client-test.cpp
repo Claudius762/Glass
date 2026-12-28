@@ -20,6 +20,7 @@
  *   keyframe   a requested key frame comes late or without parameter sets
  *   bitrate    a new bitrate does not reach the encoder
  *   credit     input nobody asked for is accepted, or a short buffer is read past its end
+ *   list       (with the plug-in registered) a program that asks for the encoders of a display adapter gets none
  *
  * Built with AVE_STAND_IN the plug-in is compiled in and a stand-in answers for
  * AppleAve.sys, so that the message flow can be tested without the hardware.
@@ -785,16 +786,18 @@ static void Credit()
 }
 
 #ifndef AVE_STAND_IN
-/* How Chromium looks for encoders: once per display adapter. */
-static void Enumerate()
+/* How Chromium looks for encoders: once per display adapter. True if some adapter has one for each codec, so if the plug-in is registered
+ * in a way that such a program finds. */
+static bool Enumerate()
 {
+    UINT32 found[2] = {};
     typedef HRESULT(WINAPI *Enum2)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *, const MFT_REGISTER_TYPE_INFO *,
                                    IMFAttributes *, IMFActivate ***, UINT32 *);
     Enum2 enum2 = reinterpret_cast<Enum2>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleA("mfplat.dll"), "MFTEnum2")));
     IDXGIFactory1 *f = nullptr;
     if (!enum2 || FAILED(CreateDXGIFactory1(IID_IDXGIFactory1, reinterpret_cast<void **>(&f)))) {
         printf("ENUM: no MFTEnum2 or no DXGI\n");
-        return;
+        return false;
     }
     IDXGIAdapter *a = nullptr;
     for (UINT i = 0; SUCCEEDED(f->EnumAdapters(i, &a)); ++i) {
@@ -812,6 +815,7 @@ static void Enumerate()
                                &in, &out, at, &acts, &n);
             printf("ENUM: adapter %u vendor 0x%04x %s: hr=0x%08lx, %u hardware encoder(s)\n", i, d.VendorId,
                    sub == &kHevc ? "HEVC" : "H.264", (unsigned long)hr, n);
+            found[sub == &kHevc] += n;
             for (UINT32 k = 0; k < n; ++k) {
                 wchar_t name[128] = {};
                 acts[k]->GetString(MFT_FRIENDLY_NAME_Attribute, name, 128, nullptr);
@@ -823,6 +827,7 @@ static void Enumerate()
         }
     }
     f->Release();
+    return found[0] && found[1];
 }
 
 /* Pictures per second with one stream, for MF_VIDEO_MAX_MB_PER_SEC. */
@@ -876,7 +881,14 @@ int main(int argc, char **argv)
         return 2;
     }
 #ifndef AVE_STAND_IN
-    if (!only || !strcmp(only, "list")) /* "list": only this, no case */
+    if (only && !strcmp(only, "list")) { /* only this, with the plug-in registered */
+        bool ok = Enumerate();
+        printf("%s list\n", ok ? "PASS" : "FAIL");
+        MFShutdown();
+        CoUninitialize();
+        return ok ? 0 : 1;
+    }
+    if (!only)
         Enumerate();
 #endif
     static const struct { const char *name; void (*run)(); } cases[] = {

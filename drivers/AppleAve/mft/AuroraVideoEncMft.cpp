@@ -44,6 +44,11 @@ DEFINE_GUID(CLSID_AuroraAveH264Encoder,
 DEFINE_GUID(CLSID_AuroraAveHevcEncoder,
     0xa5e81420, 0x4845, 0x5643, 0x80, 0x02, 0x41, 0x55, 0x52, 0x4f, 0x52, 0x41);
 
+/* The vendor of the display adapter: a program that asks for the encoders of one adapter gets the ones with that adapter's vendor.
+ * Windows compares the number DXGI reports, in hexadecimal. For ACPI\VEN_AURA&DEV_xxxx that is "AURA" as four bytes, 0x41525541;
+ * "VEN_AURA" is not found (MacBook Air M5, Windows 11). */
+static const wchar_t kHardwareVendorId[] = L"VEN_41525541";
+
 /* Ensure MFVideoFormat_HEVC / I420 GUIDs are available regardless of SDK version */
 DEFINE_GUID(AURORA_MFVideoFormat_HEVC,
     0x43564548, 0x0000, 0x0010, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71);
@@ -182,6 +187,7 @@ public:
         const wchar_t *url = (m_codec == APPLE_AVE_CODEC_HEVC)
             ? L"AuroraAppleAveHevc" : L"AuroraAppleAveH264";
         (void)m_attrs->SetString(MFT_ENUM_HARDWARE_URL_Attribute, url);
+        (void)m_attrs->SetString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, kHardwareVendorId);
 
         /* A hardware MFT must have stream attribute stores, even empty ones. */
         hr = MFCreateAttributes(&m_inAttrs, 1);
@@ -1562,6 +1568,7 @@ static HRESULT RegisterOneEncoder(REFCLSID clsid, const wchar_t *name, const wch
     if (SUCCEEDED(MFCreateAttributes(&attrs, 4))) {
         attrs->SetString(MFT_ENUM_HARDWARE_URL_Attribute, hwUrl);
         attrs->SetUINT32(MF_TRANSFORM_ASYNC, TRUE);
+        attrs->SetString(MFT_ENUM_HARDWARE_VENDOR_ID_Attribute, kHardwareVendorId);
     }
 
     hr = MFTRegister(clsid, MFT_CATEGORY_VIDEO_ENCODER, const_cast<LPWSTR>(name),
