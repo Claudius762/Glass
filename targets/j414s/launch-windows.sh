@@ -143,6 +143,7 @@ unset AURORA_HARDWARE_LOCK_HELD
 PYTHON="${M1N1_PYTHON:-$M1N1_DIR/.venv/bin/python}"
 M1N1_IMAGE=""
 M1N1_PROXY_CLIENT="$M1N1_DIR/proxyclient/m1n1/proxy.py"
+RUN_GUEST_TOOL="$M1N1_DIR/proxyclient/tools/run_guest.py"
 MU_PROFILE_VERIFIER="$MU_DIR/Tools/verify-windows-profile.py"
 
 [[ -n "$M1N1_ARTIFACT_DIR" ]] || {
@@ -760,7 +761,6 @@ grep -Fq 'class _DeferredTerminationSignals' "$M1N1_PROXY_CLIENT" &&
 if [[ -n "$RAMDISK_IMAGE" ]]; then
     RAMDISK_IMAGE="$(cd "$(dirname "$RAMDISK_IMAGE")" && pwd)/$(basename "$RAMDISK_IMAGE")"
     RAMDISK_PREPARE="$REPO_DIR/tools/prepare-appended-fat-ramdisk.py"
-    RUN_GUEST_TOOL="$M1N1_DIR/proxyclient/tools/run_guest.py"
     for required in "$RAMDISK_IMAGE" "$RAMDISK_PREPARE" "$RUN_GUEST_TOOL"; do
         [[ -f "$required" ]] || {
             printf 'Missing appended-ramdisk input: %s\n' "$required" >&2
@@ -966,6 +966,24 @@ if [[ -n "$RAMDISK_IMAGE" ]]; then
     RUN_GUEST_ARGS+=(--proxy-heap-size "$PROXY_HEAP_SIZE")
     RUN_GUEST_ARGS+=(-a "$RAMDISK_PADDING" -a "$RAMDISK_HEADER" -a "$RAMDISK_IMAGE")
 fi
+# Attach the emulated TPM CRB before hv.start(). Mu publishes TPM2 and
+# MSFT0101 only when /chosen/aura,tpm-base is present in the uploaded ADT;
+# run_guest verifies the exact 8-byte little-endian base before starting.
+grep -Fq -- '--attach-tpm' "$RUN_GUEST_TOOL" || {
+    printf 'm1n1 run_guest.py has no TPM handoff support\n' >&2
+    exit 1
+}
+RUN_GUEST_ARGS+=(--attach-tpm)
+if [[ -n "${AURORADBG_TPM_PROFILE:-}" ]]; then
+    RUN_GUEST_ARGS+=(--tpm-profile "$AURORADBG_TPM_PROFILE")
+fi
+if [[ "${AURORADBG_TPM_CREATE:-0}" == "1" ]]; then
+    [[ -n "${AURORADBG_TPM_PROFILE:-}" ]] || {
+        printf 'AURORADBG_TPM_CREATE=1 requires AURORADBG_TPM_PROFILE\n' >&2
+        exit 2
+    }
+    RUN_GUEST_ARGS+=(--tpm-create)
+fi
 # ABG's compact preload installs the xHCI stage-2 aliases, measured USB3
 # handoff, and managed HV control socket after hv.init() and before hv.start().
 WINDOWS_DEBUG_MODULE="${WINDOWS_DEBUG_MODULE:?ABG preload module is required}"
@@ -982,11 +1000,11 @@ if ((PAUSE_BEFORE_GUEST)); then
     RUN_GUEST_ARGS+=(-S)
 fi
 if [[ -n "$RAMDISK_IMAGE" ]]; then
-    "$PYTHON" proxyclient/tools/run_guest.py \
+    "$PYTHON" "$RUN_GUEST_TOOL" \
         "${RUN_GUEST_ARGS[@]}" \
         "$MU_FIRMWARE"
 else
-    exec "$PYTHON" proxyclient/tools/run_guest.py \
+    exec "$PYTHON" "$RUN_GUEST_TOOL" \
         "${RUN_GUEST_ARGS[@]}" \
         "$MU_FIRMWARE"
 fi
