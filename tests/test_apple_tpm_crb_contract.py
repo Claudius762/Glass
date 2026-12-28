@@ -30,6 +30,11 @@ HOST = DRIVER / "host" / "tpm_host.py"
 C_TESTS = DRIVER / "tests" / "AppleTpmCrbCoreTests.c"
 PARITY = DRIVER / "tests" / "check_hv_tpm_parity.py"
 M1N1 = REPO.parent / "m1n1"
+# The m1n1 source the parity test reads is explicit: set M1N1_TPM_SOURCE to
+# <m1n1>/src/hv_tpm.c, otherwise the sibling checkout is used. The source must
+# carry INTF_ID bit 17 (m1n1 PR #76); m1n1 j873 has bit 16 until it lands.
+M1N1_HV_TPM = (Path(os.environ["M1N1_TPM_SOURCE"]) if os.environ.get("M1N1_TPM_SOURCE")
+               else M1N1 / "src" / "hv_tpm.c")
 
 # The Python mirror may import only the standard library modules below.
 ALLOWED_HOST_IMPORTS = {
@@ -156,9 +161,9 @@ class AppleTpmCrbSourceContract(unittest.TestCase):
         value = c_value("NTASI_TPM_INTF_ID_VALUE", self.defines)
         self.assertEqual(value, (1 << 0) | (1 << 4) | (1 << 14) | (1 << 17))
         self.assertEqual(value, 0x00024011)
-        self.assertTrue(value & (1 << 17))       # InterfaceSelector = CRB
-        self.assertFalse(value & (1 << 16))      # CapCRBIdleBypass clear
-        self.assertFalse(value & (1 << 15))      # CapLocality clear
+        self.assertTrue(value & (1 << 17))       # InterfaceSelector = CRB, bits [18:17]
+        self.assertFalse(value & (1 << 16))      # CapIFRes clear, bits [16:15]
+        self.assertFalse(value & (1 << 15))      # CapIFRes clear, bits [16:15]
         self.assertIn("1u << 17", re.sub(r"\s+", " ", self.header))
 
     def test_control_area_is_ctrl_req_not_the_locality_base(self):
@@ -251,11 +256,11 @@ class AppleTpmCrbSourceContract(unittest.TestCase):
         self.assertIn('"$repo_root"/drivers/Apple*/tests/run-host-tests.sh',
                       runner)
 
-    @unittest.skipUnless((M1N1 / "src" / "hv_tpm.c").is_file(),
-                         "sibling m1n1 checkout not present")
+    @unittest.skipUnless(M1N1_HV_TPM.is_file(),
+                         "m1n1 hv_tpm.c for the parity test not present: %s" % M1N1_HV_TPM)
     def test_m1n1_hv_tpm_c_agrees_with_the_core(self):
         result = subprocess.run(
-            [sys.executable, "-B", str(PARITY), str(M1N1 / "src" / "hv_tpm.c")],
+            [sys.executable, "-B", str(PARITY), str(M1N1_HV_TPM)],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0,
                          result.stdout + result.stderr)

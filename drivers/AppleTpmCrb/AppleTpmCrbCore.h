@@ -102,23 +102,36 @@
 /* ------------------------------------------------------------------------- */
 
 /*
- * InterfaceType = CRB (1) in bits [3:0], InterfaceVersion = 1 in bits [7:4],
- * CapCRB in bit 14, InterfaceSelector = CRB (1) in bits [19:17].
+ * Bit layout (edk2 TpmPtp.h PTP_CRB_INTERFACE_IDENTIFIER):
+ *
+ *   InterfaceType      bits [3:0]   CRB = 1
+ *   InterfaceVersion   bits [7:4]   1
+ *   CapLocality        bit 8
+ *   CapCRBIdleBypass   bit 9
+ *   Reserved           bit 10
+ *   CapDataXferSize    bits [12:11]
+ *   CapFIFO            bit 13
+ *   CapCRB             bit 14
+ *   CapIFRes           bits [16:15]
+ *   InterfaceSelector  bits [18:17] CRB = 1
+ *   IntfSelLock        bit 19
+ *   Reserved           bits [23:20]
+ *   Rid                bits [31:24]
  *
  * edk2's Tpm2GetPtpInterface() only treats a device as a CRB if
  * InterfaceType is 1, InterfaceVersion is 1 or 2, and CapCRB is set; anything
  * else is rejected before Windows is ever told a TPM exists.
  *
- * CapLocality (bit 15) is deliberately clear: only locality 0 is implemented
+ * CapLocality (bit 8) is deliberately clear: only locality 0 is implemented
  * and advertising more would invite a request that never gets granted.
- * CapCRBIdleBypass (bit 16) is clear so the guest walks the full
+ * CapCRBIdleBypass (bit 9) is clear so the guest walks the full
  * goIdle/cmdReady handshake, which is the path edk2 actually exercises.
  */
 #define NTASI_TPM_INTF_ID_VALUE                                             \
-    ((uint32_t)((1u << 0) |  /* InterfaceType      = CRB */                 \
-                (1u << 4) |  /* InterfaceVersion  = 1   */                  \
-                (1u << 14) | /* CapCRB                 */                  \
-                (1u << 17))) /* InterfaceSelector = CRB */
+    ((uint32_t)((1u << 0) |  /* InterfaceType      = CRB, bits [3:0] */     \
+                (1u << 4) |  /* InterfaceVersion  = 1, bits [7:4]    */     \
+                (1u << 14) | /* CapCRB, bit 14                      */     \
+                (1u << 17))) /* InterfaceSelector = CRB, bits [18:17] */
 
 /* ------------------------------------------------------------------------- */
 /* TPM 2.0 wire header                                                       */

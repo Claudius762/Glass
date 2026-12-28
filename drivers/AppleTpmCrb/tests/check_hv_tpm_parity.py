@@ -138,8 +138,11 @@ def main():
     if value("NTASI_TPM_CTRL_AREA_OFFSET", header_defs) != \
             value("TPM_CTRL_REQ", hv_defs):
         fail("NTASI_TPM_CTRL_AREA_OFFSET is not hv_tpm.c's TPM_CTRL_REQ")
-    # The INTF_ID selector must be bit 17 (InterfaceSelector = CRB), with the
-    # two deliberate capability clears.
+    # INTF_ID (edk2 TpmPtp.h PTP_CRB_INTERFACE_IDENTIFIER):
+    # InterfaceSelector = CRB (1) is bit 17, inside bits [18:17].
+    # CapLocality is bit 8 and CapCRBIdleBypass is bit 9.
+    # Bits 16 and 15 are CapIFRes and must stay clear: a selector placed on
+    # bit 16 sets a CapIFRes bit, which is the bug m1n1 PR #76 fixed.
     intf = value("NTASI_TPM_INTF_ID_VALUE", header_defs)
     if intf & (1 << 17) == 0 or intf & (1 << 15) or intf & (1 << 16):
         fail("NTASI_TPM_INTF_ID_VALUE has the wrong selector/capability bits")

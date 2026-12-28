@@ -426,8 +426,8 @@ class SwtpmEngineTests(ProfileTestBase):
         profile = self.make_profile()
         with mock.patch.object(tpm_host.shutil, "which", return_value=None):
             engine = tpm_host.SwtpmEngine(profile.dir, timeout=0.5)
-        with self.assertRaises(tpm_host.TpmTransportError) as caught:
-            engine.start()
+            with self.assertRaises(tpm_host.TpmTransportError) as caught:
+                engine.start()
         self.assertIn("swtpm binary not found", str(caught.exception))
         self.assertFalse(engine.running)
 
