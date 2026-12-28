@@ -31,9 +31,12 @@ C_TESTS = DRIVER / "tests" / "AppleTpmCrbCoreTests.c"
 PARITY = DRIVER / "tests" / "check_hv_tpm_parity.py"
 M1N1 = REPO.parent / "m1n1"
 # The m1n1 source the parity test reads is explicit: set M1N1_TPM_SOURCE to
-# <m1n1>/src/hv_tpm.c, otherwise the sibling checkout is used. The source must
-# carry INTF_ID bit 17 (m1n1 PR #76); m1n1 j873 has bit 16 until it lands.
-M1N1_HV_TPM = (Path(os.environ["M1N1_TPM_SOURCE"]) if os.environ.get("M1N1_TPM_SOURCE")
+# <m1n1>/src/hv_tpm.c, otherwise the sibling checkout is used when present.
+# An explicit M1N1_TPM_SOURCE that is missing fails; unset with no sibling
+# skips (standalone CI checkout). The source must carry INTF_ID bit 17
+# (m1n1 PR #76); m1n1 j873 has bit 16 until it lands.
+M1N1_TPM_SOURCE_EXPLICIT = os.environ.get("M1N1_TPM_SOURCE")
+M1N1_HV_TPM = (Path(M1N1_TPM_SOURCE_EXPLICIT) if M1N1_TPM_SOURCE_EXPLICIT
                else M1N1 / "src" / "hv_tpm.c")
 
 # The Python mirror may import only the standard library modules below.
@@ -257,9 +260,11 @@ class AppleTpmCrbSourceContract(unittest.TestCase):
         self.assertIn('"$repo_root"/drivers/Apple*/tests/run-host-tests.sh',
                       runner)
 
-    @unittest.skipUnless(M1N1_HV_TPM.is_file(),
-                         "m1n1 hv_tpm.c for the parity test not present: %s" % M1N1_HV_TPM)
     def test_m1n1_hv_tpm_c_agrees_with_the_core(self):
+        if M1N1_TPM_SOURCE_EXPLICIT and not M1N1_HV_TPM.is_file():
+            self.fail("M1N1_TPM_SOURCE is set but not a file: %s" % M1N1_HV_TPM)
+        if not M1N1_HV_TPM.is_file():
+            self.skipTest("m1n1 hv_tpm.c for the parity test not present: %s" % M1N1_HV_TPM)
         result = subprocess.run(
             [sys.executable, "-B", str(PARITY), str(M1N1_HV_TPM)],
             capture_output=True, text=True)
