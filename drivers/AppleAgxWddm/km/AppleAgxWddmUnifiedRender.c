@@ -12806,10 +12806,15 @@ static BOOLEAN AgxwG17rTryRecoverTimeoutLocked(AGXW_G17R_STATE *St)
     for (ULONG ms = 0u; ms < 6500u; ms++)
     {
         uint64_t tag = 0u;
+        ULONGLONG elapsed = KeQueryInterruptTime() - since;
         /* Firmware that halts a GPU without progress does so long before
-         * TdrDelay: what is not halted by now gets only the time to finish. */
+         * TdrDelay: what is not halted by now gets only the time to finish.
+         * Bound by real interrupt time too (KeDelayExecutionThread(1ms) rounds
+         * up to the system timer tick, ~15.6 ms). */
+        if (elapsed >= 6500ull * 10000ull)
+            break;
         if (!AgxwG17rIsV27Recoverable(St->Boot) &&
-            KeQueryInterruptTime() - since >= AGXW_G17R_TDR_FINISH_100NS)
+            elapsed >= AGXW_G17R_TDR_FINISH_100NS)
             break;
         int r = AgxwG17rV27JobService(vm->Job, &tag);
         if (r == AGXW_G17_JOB_SERVICE_RETIRED)
