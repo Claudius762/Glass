@@ -5,7 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-OUT_DIR="${REPO_ROOT}/build/apple-ave"
+OUT_DIR="${OUT_DIR:-${REPO_ROOT}/build/apple-ave}"
 mkdir -p "${OUT_DIR}"
 
 if [[ -n "${AURORA_LLVM_MINGW_BIN:-}" ]]; then
@@ -23,7 +23,7 @@ fi
     "${SCRIPT_DIR}/AuroraVideoEncMft.cpp" \
     "${SCRIPT_DIR}/AuroraVideoEncMft.def" \
     -o "${OUT_DIR}/AuroraVideoEncMft.dll" \
-    -Wl,--enable-stdcall-fixup \
+    -Wl,--enable-stdcall-fixup -Wl,--no-insert-timestamp \
     -static-libgcc -static-libstdc++ \
     -lmfplat -lmfuuid -lstrmiids -lole32 -loleaut32 -ladvapi32 -luuid
 
