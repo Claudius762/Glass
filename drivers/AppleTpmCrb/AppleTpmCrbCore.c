@@ -76,9 +76,7 @@ ntasi_tpm_control_area(uint64_t locality_base)
 {
     if (!tpm_locality_valid(locality_base))
         return 0u;
-    if (locality_base >
-        UINT64_MAX - (uint64_t)NTASI_TPM_CTRL_AREA_OFFSET)
-        return 0u;
+    /* A 4 KiB aligned base leaves 0xfff bytes below 2^64: no wrap. */
     return locality_base + (uint64_t)NTASI_TPM_CTRL_AREA_OFFSET;
 }
 
@@ -212,9 +210,8 @@ ntasi_tpm_acpi_build_crs(uint64_t locality_base, uint8_t *out, size_t out_max)
         return 0;
     if (!tpm_locality_valid(locality_base))
         return 0;
-    if (locality_base > UINT64_MAX - (uint64_t)(NTASI_TPM_LOCALITY_SIZE - 1u))
-        return 0;
 
+    /* A 4 KiB aligned base leaves 0xfff bytes below 2^64: no wrap. */
     limit = locality_base + (uint64_t)(NTASI_TPM_LOCALITY_SIZE - 1u);
 
     memset(out, 0, (size_t)NTASI_TPM_ACPI_CRS_SIZE);

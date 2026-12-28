@@ -141,8 +141,8 @@
 /*
  * Address of the Control Area for a locality page at `locality_base`, i.e.
  * the value the TPM2 ACPI table must publish as AddressOfControlArea.
- * Returns 0 (which ACPI defines as "no Control Area") when the base is zero,
- * not 4 KiB aligned, or the addition would wrap.
+ * Returns 0 (which ACPI defines as "no Control Area") when the base is zero
+ * or not 4 KiB aligned.
  */
 uint64_t ntasi_tpm_control_area(uint64_t locality_base);
 
@@ -211,7 +211,6 @@ size_t ntasi_tpm_build_probe(uint8_t *out, size_t out_max);
  * The string is eight ASCII characters, no terminator.
  */
 #define NTASI_TPM_ACPI_HID        "MSFT0101"
-#define NTASI_TPM_ACPI_HID_LENGTH 8u
 
 /*
  * "TPM2" table, revision 4, 52 bytes. Layout (little-endian fields):

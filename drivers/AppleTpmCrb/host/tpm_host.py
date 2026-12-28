@@ -281,7 +281,6 @@ class TpmProfile:
             raise ValueError("a TPM profile needs a directory path")
         self.path = Path(path).expanduser()
         self.dir = None
-        self._metadata = None
 
     def open(self, create=False):
         """Validate (or explicitly create) the profile. Returns self."""
@@ -317,7 +316,6 @@ class TpmProfile:
             metadata = _read_metadata(self.path)
             self._validate_state(metadata)
 
-        self._metadata = metadata
         self.dir = str(self.path)
         return self
 
@@ -341,7 +339,6 @@ class TpmProfile:
                     "sealed NV store %s disappeared before the profile was "
                     "closed" % permall)
         finally:
-            self._metadata = None
             self.dir = None
 
     def _validate_state(self, metadata):
@@ -706,8 +703,6 @@ class MssimEngine:
             sock.close()
         except OSError:
             pass
-
-    close = stop
 
     def _drop(self):
         if self._sock is not None:

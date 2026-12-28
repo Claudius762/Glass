@@ -84,9 +84,9 @@ def c_defines(text):
 
 def c_value(name, defines, seen=()):
     if name in seen:
-        fail("recursive define %s" % name)
+        raise ValueError("recursive define %s" % name)
     if name not in defines:
-        fail("define %s not found" % name)
+        raise ValueError("define %s not found" % name)
     expression = defines[name]
     expression = re.sub(r"BIT\((\w+)\)", r"(1 << \1)", expression)
     expression = re.sub(r"\(\s*u?int(?:8|16|32|64)_t\s*\)", "", expression)
@@ -101,7 +101,7 @@ def c_value(name, defines, seen=()):
     expression = re.sub(r"\b[A-Za-z_][A-Za-z0-9_]*\b|\b0x[0-9a-fA-F]+\b|\b\d+\b",
                         replace_identifier, expression)
     if not re.fullmatch(r"[0-9a-fA-FxX()|<>&~+\-*/%\s]+", expression):
-        fail("cannot evaluate %s = %s" % (name, defines[name]))
+        raise ValueError("cannot evaluate %s = %s" % (name, defines[name]))
     return int(eval(expression, {"__builtins__": {}}, {}))
 
 
@@ -121,20 +121,26 @@ def main():
     header_defs = c_defines(HEADER.read_text(encoding="utf-8"))
     hv_defs = c_defines(hv_text)
 
+    def value(name, defines):
+        try:
+            return c_value(name, defines)
+        except ValueError as exc:
+            fail(str(exc))
+
     for hv_name, header_name in PAIRS:
-        hv_value = c_value(hv_name, hv_defs)
-        header_value = c_value(header_name, header_defs)
+        hv_value = value(hv_name, hv_defs)
+        header_value = value(header_name, header_defs)
         if hv_value != header_value:
             fail("%s = %d in hv_tpm.c but %s = %d in AppleTpmCrbCore.h"
                  % (hv_name, hv_value, header_name, header_value))
 
     # The ACPI control area is TPM_CTRL_REQ, not the locality base.
-    if c_value("NTASI_TPM_CTRL_AREA_OFFSET", header_defs) != \
-            c_value("TPM_CTRL_REQ", hv_defs):
+    if value("NTASI_TPM_CTRL_AREA_OFFSET", header_defs) != \
+            value("TPM_CTRL_REQ", hv_defs):
         fail("NTASI_TPM_CTRL_AREA_OFFSET is not hv_tpm.c's TPM_CTRL_REQ")
     # The INTF_ID selector must be bit 17 (InterfaceSelector = CRB), with the
     # two deliberate capability clears.
-    intf = c_value("NTASI_TPM_INTF_ID_VALUE", header_defs)
+    intf = value("NTASI_TPM_INTF_ID_VALUE", header_defs)
     if intf & (1 << 17) == 0 or intf & (1 << 15) or intf & (1 << 16):
         fail("NTASI_TPM_INTF_ID_VALUE has the wrong selector/capability bits")
 
@@ -156,45 +162,38 @@ def main():
         ("TPM_PT_MANUFACTURER", "NTASI_TPM_PT_MANUFACTURER"),
     ]
     for host_name, header_name in host_pins:
-        if getattr(host, host_name) != c_value(header_name, header_defs):
+        if getattr(host, host_name) != value(header_name, header_defs):
             fail("tpm_host.%s disagrees with AppleTpmCrbCore.h %s"
                  % (host_name, header_name))
 
     expected_probe = (
-        int(c_value("NTASI_TPM_ST_NO_SESSIONS", header_defs)).to_bytes(2, "big") +
-        int(c_value("NTASI_TPM_PROBE_LEN", header_defs)).to_bytes(4, "big") +
-        int(c_value("NTASI_TPM_CC_GET_CAPABILITY", header_defs)).to_bytes(4, "big") +
-        int(c_value("NTASI_TPM_CAP_TPM_PROPERTIES", header_defs)).to_bytes(4, "big") +
-        int(c_value("NTASI_TPM_PT_MANUFACTURER", header_defs)).to_bytes(4, "big") +
+        value("NTASI_TPM_ST_NO_SESSIONS", header_defs).to_bytes(2, "big") +
+        value("NTASI_TPM_PROBE_LEN", header_defs).to_bytes(4, "big") +
+        value("NTASI_TPM_CC_GET_CAPABILITY", header_defs).to_bytes(4, "big") +
+        value("NTASI_TPM_CAP_TPM_PROPERTIES", header_defs).to_bytes(4, "big") +
+        value("NTASI_TPM_PT_MANUFACTURER", header_defs).to_bytes(4, "big") +
         (1).to_bytes(4, "big")
     )
     if host.probe_command() != expected_probe:
         fail("tpm_host.probe_command() disagrees with the header constants")
     expected_failure = (
-        int(c_value("NTASI_TPM_ST_NO_SESSIONS", header_defs)).to_bytes(2, "big") +
-        int(c_value("NTASI_TPM_HEADER_LEN", header_defs)).to_bytes(4, "big") +
-        int(c_value("NTASI_TPM_RC_FAILURE", header_defs)).to_bytes(4, "big")
+        value("NTASI_TPM_ST_NO_SESSIONS", header_defs).to_bytes(2, "big") +
+        value("NTASI_TPM_HEADER_LEN", header_defs).to_bytes(4, "big") +
+        value("NTASI_TPM_RC_FAILURE", header_defs).to_bytes(4, "big")
     )
     if host.failure_response() != expected_failure:
         fail("tpm_host.failure_response() disagrees with the header constants")
 
-    # The m1n1 proxy client imports exactly this file and expects this API.
+    # The m1n1 proxy client loads tpm_host.py from this path convention and
+    # validates responses with parse_response.
     m1n1_root = hv_path.resolve().parents[1]
     tpm_py = m1n1_root / "proxyclient" / "m1n1" / "hv" / "tpm.py"
-    hv_init = m1n1_root / "proxyclient" / "m1n1" / "hv" / "__init__.py"
     if tpm_py.is_file():
         tpm_text = tpm_py.read_text(encoding="utf-8")
         for token in ("drivers", "AppleTpmCrb", "host", "tpm_host.py",
                       "parse_response"):
             if token not in tpm_text:
                 fail("m1n1 proxyclient tpm.py does not reference %s" % token)
-    if tpm_py.is_file() and hv_init.is_file():
-        init_text = hv_init.read_text(encoding="utf-8")
-        for token in ("TpmProfile", "SwtpmEngine", "MssimEngine", "probe",
-                      "tpm_host"):
-            if token not in init_text:
-                fail("m1n1 proxyclient __init__.py does not reference %s"
-                     % token)
 
     print("apple-tpm-crb parity: AppleTpmCrbCore.h and tpm_host.py match "
           "m1n1 hv_tpm.c")

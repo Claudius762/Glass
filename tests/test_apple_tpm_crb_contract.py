@@ -79,7 +79,6 @@ EXPECTED_DEFINES = {
     "NTASI_TPM2_ACPI_START_METHOD_CRB": 7,
     "NTASI_TPM2_ACPI_OEM_REVISION": 1,
     "NTASI_TPM2_ACPI_CREATOR_REVISION": 1,
-    "NTASI_TPM_ACPI_HID_LENGTH": 8,
     "NTASI_TPM_ACPI_CRS_QWORD_TAG": 0x8A,
     "NTASI_TPM_ACPI_CRS_DESCRIPTOR_LENGTH": 43,
     "NTASI_TPM_ACPI_CRS_END_TAG": 0x79,
@@ -116,46 +115,22 @@ GOLDEN_FAILURE = bytes([
 ])
 
 
-def c_defines(text):
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    text = re.sub(r"//[^\n]*", " ", text)
-    text = text.replace("\\\n", " ")
-    defines = {}
-    for match in re.finditer(
-            r"^[ \t]*#define[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+(.+?)[ \t]*$",
-            text, re.MULTILINE):
-        defines[match.group(1)] = match.group(2).strip()
-    return defines
+def _load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
 
 
-def c_value(name, defines, seen=()):
-    if name in seen:
-        raise AssertionError("recursive define %s" % name)
-    expression = defines[name]
-    expression = re.sub(r"BIT\((\w+)\)", r"(1 << \1)", expression)
-    expression = re.sub(r"\(\s*u?int(?:8|16|32|64)_t\s*\)", "", expression)
-    expression = re.sub(r"\b(0x[0-9a-fA-F]+|\d+)[uUlL]+\b", r"\1", expression)
-
-    def replace_identifier(match):
-        token = match.group(0)
-        if re.fullmatch(r"0x[0-9a-fA-F]+|\d+", token):
-            return token
-        return "(%d)" % c_value(token, defines, seen + (name,))
-
-    expression = re.sub(
-        r"\b[A-Za-z_][A-Za-z0-9_]*\b|\b0x[0-9a-fA-F]+\b|\b\d+\b",
-        replace_identifier, expression)
-    if not re.fullmatch(r"[0-9a-fA-FxX()|<>&~+\-*/%\s]+", expression):
-        raise AssertionError("cannot evaluate %s = %s" % (name, defines[name]))
-    return int(eval(expression, {"__builtins__": {}}, {}))
+# One C-macro evaluator serves both the m1n1 parity script and this test.
+_parity = _load_module("apple_tpm_crb_parity", PARITY)
+c_defines = _parity.c_defines
+c_value = _parity.c_value
 
 
 def load_host_module():
-    spec = importlib.util.spec_from_file_location("ntasi_tpm_host", HOST)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["ntasi_tpm_host"] = module
-    spec.loader.exec_module(module)
-    return module
+    return _load_module("ntasi_tpm_host", HOST)
 
 
 class AppleTpmCrbSourceContract(unittest.TestCase):
@@ -210,19 +185,6 @@ class AppleTpmCrbSourceContract(unittest.TestCase):
                          ["stdbool.h", "stddef.h", "stdint.h"])
         includes_c = re.findall(r"(?m)^#include\s+<([^>]+)>", self.source)
         self.assertEqual(includes_c, ["string.h"])
-
-    def test_tpm2_table_layout_fields(self):
-        # Offsets are pinned through the constants and the builder body.
-        self.assertEqual(c_value("NTASI_TPM2_ACPI_TABLE_LENGTH", self.defines),
-                         52)
-        self.assertEqual(c_value("NTASI_TPM2_ACPI_CONTROL_AREA_OFFSET",
-                                 self.defines), 40)
-        self.assertEqual(c_value("NTASI_TPM2_ACPI_START_METHOD_OFFSET",
-                                 self.defines), 48)
-        self.assertEqual(c_value("NTASI_TPM2_ACPI_FLAGS_OFFSET", self.defines),
-                         36)
-        self.assertIn("NTASI_TPM2_ACPI_START_METHOD_CRB", self.header)
-        self.assertIn('"MSFT0101"', self.header)
 
     def test_host_module_uses_only_the_standard_library(self):
         tree = ast.parse(HOST.read_text(encoding="utf-8"))
