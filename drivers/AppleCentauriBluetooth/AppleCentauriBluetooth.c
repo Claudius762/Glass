@@ -29,7 +29,7 @@ typedef struct _BT_DEVICE {
     BOOLEAN Ready, ChildAdded, Negotiated, Initialized, WarmSuspended;
     BOOLEAN Resetting; /* a later Reset: completions of earlier stack commands are stale */
     BOOLEAN RecoveryRequested;
-    UINT64 LastActivity; /* last packet other than a scan report */
+    UINT64 LastActivity; /* last packet for the stack or from it, but no scan report */
     ULONG LookReports;   /* scan reports this look at the rings found */
     volatile LONG NextLook; /* ms, CenBtPollDelay() of the last look */
     volatile LONG Stopping;
@@ -238,7 +238,7 @@ static NTSTATUS BtReceive(BT_DEVICE *B) {
             }
             if (i == 3 && CenBtScanReport(packet, length)) {
                 B->LookReports++; B->Diagnostic.ScanReportEvents++;
-            } else B->LastActivity = CenNow();
+            } else if (length) B->LastActivity = CenNow(); /* not for the firmware's log on ring 12 */
             r->Head = (USHORT)((r->Head + 1) % r->Slots);
             BtFill(B, r, r->Post); r->Post = (USHORT)((r->Post + 1) % r->Slots);
             BtPost(B, r, r->Post);

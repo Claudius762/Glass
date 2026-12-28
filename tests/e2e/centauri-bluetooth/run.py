@@ -28,7 +28,10 @@ Failure model, one group of checks in hci.c per line:
 
 Failure model of looks.c:
 - Nothing happens and the rings are looked at hundreds of times a second, also because of an
-  endless scan, a link that is gone, or a display that is off: *-rate, idle-again, light-again.
+  endless scan, the firmware's log on ring 12, broken frames, a link that is gone, or a display that
+  is off: *-rate, idle-again, light-again.
+- The firmware's log or broken frames are not taken off the ring or not counted: debug-whole,
+  broken-counted.
 - The looking ends for good, with the display off, or after a standby or a new start: *-goes-on,
   standby-back, warm-back.
 - It is so rare that reports are lost or wait long, or the ring stays full: scan-*, crowd-*, flood-*.

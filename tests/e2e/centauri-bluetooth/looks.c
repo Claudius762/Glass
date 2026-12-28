@@ -34,7 +34,7 @@ static int stopped; static unsigned recoveries;
 
 /* ---- what the radio has to say, in the order it says it ---- */
 typedef struct { uint64_t At, Taken; UCHAR Ring, Kind; USHORT Length; UCHAR Bytes[80]; } SAID;
-enum { REPLY, REPORT, OTHER, VOICE };
+enum { REPLY, REPORT, OTHER, VOICE, DEBUG };
 static SAID said[20000]; static unsigned saidCount; static unsigned nextOn[16]; static unsigned heldBack;
 static unsigned onRing[16][20000], onRingCount[16];
 static void say(uint64_t at, unsigned ring, unsigned kind, const UCHAR *p, size_t n) {
@@ -46,7 +46,7 @@ static void say(uint64_t at, unsigned ring, unsigned kind, const UCHAR *p, size_
 /* The radio fills posted buffers in order and waits when there is none. */
 static void radio(void) {
     unsigned r;
-    for (r = 7; r <= 10; ++r) while (nextOn[r] < onRingCount[r]) {
+    for (r = 7; r <= 12; ++r) while (nextOn[r] < onRingCount[r]) {
         SAID *s = &said[onRing[r][nextOn[r]]]; UCHAR *d;
         if (s->At > now) break;
         if (tail[r] == head[r]) { heldBack++; break; }
@@ -59,7 +59,7 @@ static unsigned taken[16];
 USHORT CenIndex(CEN_DEVICE *C, ULONG Array, USHORT Ring) { (void)C; MUST(Array == 1 && lock.Held); radio(); return tail[Ring]; }
 VOID CenPublish(CEN_DEVICE *C, ULONG Array, USHORT Ring, USHORT Value) {
     (void)C; MUST(Array == 3 && Ring < 16);
-    if (Ring >= 7 && head[Ring] != Value && Ring <= 10 && onRingCount[Ring] && taken[Ring] < nextOn[Ring])
+    if (Ring >= 7 && head[Ring] != Value && Ring <= 12 && onRingCount[Ring] && taken[Ring] < nextOn[Ring])
         said[onRing[Ring][taken[Ring]++]].Taken = now;
     head[Ring] = Value;
     if (Ring == 1) { /* a command: gone at once, answered 0.6 ms later */
@@ -186,6 +186,7 @@ static size_t le_up(UCHAR *e) { memset(e, 0, 21); e[0] = 0x3e; e[1] = 19; e[2] =
 static size_t le_down(UCHAR *e) { UCHAR d[] = {0x05, 4, 0, 0x40, 0, 0x13}; memcpy(e, d, 6); return 6; }
 static size_t le_data(UCHAR *p) { UCHAR d[] = {0x40, 0x20, 4, 0, 1, 2, 3, 4}; memcpy(p, d, 8); return 8; }
 static size_t voice_up(UCHAR *e) { memset(e, 0, 19); e[0] = 0x2c; e[1] = 17; e[3] = 0x80; e[11] = 2; e[14] = 60; e[16] = 60; e[18] = 2; return 19; }
+static size_t debug(UCHAR *p, unsigned n) { memset(p, 0x5a, 80); p[0] = (UCHAR)n; return 80; } /* the firmware's own log, ring 12 */
 static size_t voice(UCHAR *p) { memset(p, 0x55, 63); p[0] = 0x80; p[1] = 0; p[2] = 60; return 63; }
 static double worst(unsigned from, unsigned kind) { /* longest time a packet lay in the ring, ms */
     double w = 0; unsigned i;
@@ -216,6 +217,18 @@ int main(void) {
     /* Nothing to do and nobody connected. */
     watch(); run(5000); show("silence", REPLY);
     CHECK("idle-rate", rate() <= 22); CHECK("idle-goes-on", rate() >= 10);
+
+    /* The firmware writes its log all the time; nobody waits for it. A few lines a second, then a lot. */
+    watch(); n = bt.Diagnostic.UnsupportedFrames; for (i = 0; i < 230; ++i) say(now + i * 43 * MS + i * 1711, 12, DEBUG, e, debug(e, i));
+    run(10000); show("23 log lines/s", DEBUG);
+    CHECK("debug-rate", rate() <= 22); CHECK("debug-whole", bt.Diagnostic.UnsupportedFrames - n == 230 && !heldBack);
+    watch(); n = bt.Diagnostic.UnsupportedFrames; for (i = 0; i < 3000; ++i) say(now + i * MS, 12, DEBUG, e, debug(e, i));
+    run(3200); show("1000 log lines/s", DEBUG);
+    CHECK("debug-rate", rate() <= 22); CHECK("debug-whole", bt.Diagnostic.UnsupportedFrames - n == 3000 && !heldBack);
+    /* A frame that is thrown away brings no traffic either. */
+    watch(); n = bt.Diagnostic.MalformedFrames; for (i = 0; i < 100; ++i) { UCHAR bad[] = {0x0e, 9, 1}; say(now + i * 43 * MS + i * 1711, 7, OTHER, bad, 3); }
+    run(5000); show("23 broken events/s", OTHER);
+    CHECK("broken-rate", rate() <= 22); CHECK("broken-counted", bt.Diagnostic.MalformedFrames - n == 100);
 
     /* Windows scans for ever: a few reports a second, as on a desk, then a crowded place, then more than ever fits. */
     CHECK("scan-command", NT_SUCCESS(hci(HciPacketCommand, scan, sizeof(scan)))); watch(); run(1000);

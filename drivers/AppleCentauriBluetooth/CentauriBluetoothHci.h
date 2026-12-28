@@ -64,7 +64,7 @@ CEN_BT_REPORT_COUNTS CenBtNormalizeScanReports(uint8_t *Data, size_t Length);
 int CenBtScanReport(const uint8_t *Packet, size_t Length);
 /* The radio raises no interrupt for its rings (Linux polls them as well): how
  * long to wait before looking again, in ms.
- * IdleMs  since the last packet other than a scan report, either way
+ * IdleMs  since the last packet for the stack or from it other than a scan report
  * Linked  a connection exists
  * Reports scan reports found by this look
  * Without a connection the first event may wait, as on Linux, but scan reports

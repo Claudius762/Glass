@@ -18,8 +18,9 @@ millisecond for 100 ms after a packet, then every 8 ms while something is
 connected, 20 ms while scan reports come in (5 ms when they come in numbers) and
 50 ms otherwise or with the display off. Windows rounds the 20 and 50 ms up to its
 clock tick. Scan reports do not count as packets here: a scan that never ends
-would keep the fast looks going for ever. The diagnostic tool shows the number of
-looks, scan reports and connections. These waits have run only in the host test
+would keep the fast looks going for ever. Neither does the firmware's own log, which
+comes on ring 12 all the time and is thrown away. The diagnostic tool shows the
+number of looks, scan reports and connections. These waits have run only in the host test
 (`tests/e2e/centauri-bluetooth/looks.c`), not on hardware.
 
 Voice (SCO/eSCO) data: the driver routes voice over HCI at startup and after a
