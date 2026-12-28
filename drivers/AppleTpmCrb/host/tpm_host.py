@@ -27,6 +27,7 @@ response bytes.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -37,6 +38,11 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX host
+    fcntl = None
 
 __all__ = [
     "TPM_RSP_HEADER_LEN",
@@ -84,6 +90,10 @@ _TPM_PROBE_LEN = 22
 PROFILE_FORMAT = 1
 PROFILE_ENGINE = "swtpm"
 PROFILE_METADATA_NAME = "aurora-tpm-profile.json"
+# Exclusive per-profile lock, held with flock() while the profile is open.
+# The file is never sealed, hashed or removed: unlinking a lock file would
+# let a second process lock a fresh inode while the first one still runs.
+PROFILE_LOCK_NAME = "aurora-tpm-profile.lock"
 SWTPM_PERMALL = "tpm2-00.permall"
 SWTPM_TPM12_PERMALL = "tpm-00.permall"
 
@@ -272,8 +282,14 @@ class TpmProfile:
     would cost a BitLocker recovery prompt with no diagnostic pointing here.
 
     open(create=True) makes a fresh profile only in a missing or empty
-    directory. It never replaces existing state, and callers never fall back
-    to it: the argument has to be passed explicitly.
+    directory (a leftover lock file does not count as state). It never
+    replaces existing state, and callers never fall back to it: the argument
+    has to be passed explicitly.
+
+    An exclusive flock() on aurora-tpm-profile.lock is held from open()
+    until close(), so two engines can never share one profile directory. A
+    second open raises TpmProfileError; a crashed process releases the lock
+    automatically because the kernel closes its file descriptors.
     """
 
     def __init__(self, path):
@@ -281,6 +297,7 @@ class TpmProfile:
             raise ValueError("a TPM profile needs a directory path")
         self.path = Path(path).expanduser()
         self.dir = None
+        self._lock_fd = None
 
     def open(self, create=False):
         """Validate (or explicitly create) the profile. Returns self."""
@@ -297,27 +314,70 @@ class TpmProfile:
         if not self.path.is_dir():
             raise TpmProfileError("%s is not a directory" % self.path)
 
-        if create:
-            entries = sorted(entry.name for entry in self.path.iterdir())
-            if entries:
-                raise TpmProfileError(
-                    "%s already contains %s: refusing to create a fresh TPM "
-                    "profile over existing state (open it with create=False, "
-                    "or choose an empty directory)" % (self.path, entries[0]))
-            metadata = {
-                "engine": PROFILE_ENGINE,
-                "format": PROFILE_FORMAT,
-                "permall_sha256": None,
-                "permall_size": None,
-                "tpm_version": 2,
-            }
-            _write_metadata(self.path, metadata)
-        else:
-            metadata = _read_metadata(self.path)
-            self._validate_state(metadata)
+        self._acquire_lock()
+        try:
+            if create:
+                entries = sorted(entry.name for entry in self.path.iterdir()
+                                 if entry.name != PROFILE_LOCK_NAME)
+                if entries:
+                    raise TpmProfileError(
+                        "%s already contains %s: refusing to create a fresh "
+                        "TPM profile over existing state (open it with "
+                        "create=False, or choose an empty directory)"
+                        % (self.path, entries[0]))
+                metadata = {
+                    "engine": PROFILE_ENGINE,
+                    "format": PROFILE_FORMAT,
+                    "permall_sha256": None,
+                    "permall_size": None,
+                    "tpm_version": 2,
+                }
+                _write_metadata(self.path, metadata)
+            else:
+                metadata = _read_metadata(self.path)
+                self._validate_state(metadata)
+        except BaseException:
+            self._release_lock()
+            raise
 
         self.dir = str(self.path)
         return self
+
+    def _acquire_lock(self):
+        if fcntl is None:
+            raise TpmProfileError(
+                "TPM profile %s cannot be locked: fcntl.flock is not "
+                "available on this host" % self.path)
+        lock_path = self.path / PROFILE_LOCK_NAME
+        try:
+            fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o600)
+        except OSError as exc:
+            raise TpmProfileError(
+                "cannot open TPM profile lock %s: %s" % (lock_path, exc))
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise TpmProfileError(
+                    "TPM profile %s is already in use: another engine holds "
+                    "the exclusive lock on %s (close that profile first)"
+                    % (self.path, lock_path.name)) from exc
+            raise TpmProfileError(
+                "cannot lock TPM profile %s: %s" % (self.path, exc)) from exc
+        self._lock_fd = fd
+
+    def _release_lock(self):
+        fd = self._lock_fd
+        self._lock_fd = None
+        if fd is None:
+            return
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        finally:
+            os.close(fd)
 
     def close(self):
         """Seal the NV store's current digest after the engine stopped."""
@@ -340,6 +400,7 @@ class TpmProfile:
                     "closed" % permall)
         finally:
             self.dir = None
+            self._release_lock()
 
     def _validate_state(self, metadata):
         legacy = self.path / SWTPM_TPM12_PERMALL

@@ -6,7 +6,7 @@ The transports are exercised end to end over real loopback TCP sockets
 against fake servers that speak the swtpm control/data protocol and the
 ms-tpm-20-ref simulator protocol. No swtpm or simulator binary is needed for
 those tests; the one test that runs the real swtpm binary skips cleanly when
-it is not installed (it is validated on Linux).
+it is not installed, and runs wherever swtpm is on PATH (Linux or macOS).
 """
 
 from __future__ import annotations
@@ -366,6 +366,112 @@ class TpmProfileTests(ProfileTestBase):
         profile.close()
         profile.close()  # idempotent
 
+    def test_second_open_of_same_profile_is_refused(self):
+        profile = self.make_profile()
+        with self.assertRaises(tpm_host.TpmProfileError) as caught:
+            tpm_host.TpmProfile(profile.path).open(create=False)
+        self.assertIn("in use", str(caught.exception))
+        with self.assertRaises(tpm_host.TpmProfileError) as caught:
+            tpm_host.TpmProfile(profile.path).open(create=True)
+        self.assertIn("in use", str(caught.exception))
+
+        profile.close()
+        reopened = tpm_host.TpmProfile(profile.path).open(create=False)
+        reopened.close()
+
+        # A failed open does not leave the lock held by the caller.
+        holder = tpm_host.TpmProfile(profile.path).open(create=False)
+        with self.assertRaises(tpm_host.TpmProfileError):
+            tpm_host.TpmProfile(profile.path).open(create=False)
+        holder.close()
+        tpm_host.TpmProfile(profile.path).open(create=False).close()
+
+    def test_create_on_empty_directory_with_stale_lock_file(self):
+        path = self.tmp / "stale-lock"
+        path.mkdir()
+        (path / tpm_host.PROFILE_LOCK_NAME).write_bytes(b"")
+        profile = tpm_host.TpmProfile(path).open(create=True)
+        self.assertEqual(profile.dir, str(path))
+        profile.close()
+        tpm_host.TpmProfile(path).open(create=False).close()
+
+    def test_lock_file_is_not_profile_state(self):
+        path = self.tmp / "lock-not-state"
+        profile = tpm_host.TpmProfile(path).open(create=True)
+        state = bytes(range(256)) * 2
+        (path / "tpm2-00.permall").write_bytes(state)
+        profile.close()
+
+        metadata = json.loads((path / "aurora-tpm-profile.json").read_text())
+        for key, value in metadata.items():
+            self.assertNotIn("lock", str(value))
+            self.assertNotIn(tpm_host.PROFILE_LOCK_NAME, str(value))
+        self.assertNotIn("lock", metadata)
+        self.assertEqual(metadata["permall_size"], len(state))
+        self.assertEqual(metadata["permall_sha256"],
+                         hashlib.sha256(state).hexdigest())
+
+        reopened = tpm_host.TpmProfile(path).open(create=False)
+        reopened.close()
+
+        # The lock file never turns a bad state into a good one.
+        tampered = bytearray(state)
+        tampered[0] ^= 0x01
+        (path / "tpm2-00.permall").write_bytes(bytes(tampered))
+        with self.assertRaises(tpm_host.TpmProfileError) as caught:
+            tpm_host.TpmProfile(path).open(create=False)
+        self.assertIn("integrity", str(caught.exception))
+
+    def test_failed_open_releases_the_lock(self):
+        path = self.tmp / "bad-state"
+        profile = tpm_host.TpmProfile(path).open(create=True)
+        profile.close()
+        (path / "tpm2-00.permall").write_bytes(bytes(600))  # never sealed
+        with self.assertRaises(tpm_host.TpmProfileError):
+            tpm_host.TpmProfile(path).open(create=False)
+        # The failed open did not keep the lock: another open reports the
+        # same validation error, not "already in use".
+        with self.assertRaises(tpm_host.TpmProfileError) as caught:
+            tpm_host.TpmProfile(path).open(create=False)
+        self.assertNotIn("in use", str(caught.exception))
+        self.assertIn("never sealed", str(caught.exception))
+
+    def test_crashed_process_releases_the_lock(self):
+        path = self.tmp / "crash-lock"
+        holder = self.make_profile("crash-lock")
+        holder.close()
+        script = (
+            "import importlib.util, sys, time\n"
+            "spec = importlib.util.spec_from_file_location('h', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(m)\n"
+            "p = m.TpmProfile(sys.argv[2]).open(create=False)\n"
+            "print('locked', flush=True)\n"
+            "time.sleep(30)\n"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-B", "-c", script, str(HOST_PATH), str(path)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        self.assertEqual(child.stdout.readline().strip(), b"locked")
+        with self.assertRaises(tpm_host.TpmProfileError) as caught:
+            tpm_host.TpmProfile(path).open(create=False)
+        self.assertIn("in use", str(caught.exception))
+
+        child.kill()  # SIGKILL: no cleanup code of the child can run
+        child.wait(timeout=5)
+        child.stdout.close()
+        child.stderr.close()
+        reopened = tpm_host.TpmProfile(path).open(create=False)
+        reopened.close()
+
+        # The lock file stays behind as an ignored file, not as state.
+        entries = sorted(entry.name for entry in path.iterdir())
+        self.assertIn(tpm_host.PROFILE_LOCK_NAME, entries)
+        self.assertIn("aurora-tpm-profile.json", entries)
+        self.assertNotIn("tpm2-00.permall", entries)
+        tpm_host.TpmProfile(path).open(create=False).close()
+
 
 class SwtpmEngineTests(ProfileTestBase):
     def start_engine(self, server):
@@ -426,8 +532,8 @@ class SwtpmEngineTests(ProfileTestBase):
         profile = self.make_profile()
         with mock.patch.object(tpm_host.shutil, "which", return_value=None):
             engine = tpm_host.SwtpmEngine(profile.dir, timeout=0.5)
-        with self.assertRaises(tpm_host.TpmTransportError) as caught:
-            engine.start()
+            with self.assertRaises(tpm_host.TpmTransportError) as caught:
+                engine.start()
         self.assertIn("swtpm binary not found", str(caught.exception))
         self.assertFalse(engine.running)
 
@@ -507,24 +613,55 @@ class SwtpmEngineTests(ProfileTestBase):
         self.assertTrue(processes[0].terminated)
 
     @unittest.skipUnless(shutil.which("swtpm"),
-                         "swtpm binary not installed (validated on Linux)")
+                         "swtpm binary not installed")
     def test_real_swtpm_profile_roundtrip(self):
         path = str(self.tmp / "real")
+
+        def session(profile_dir):
+            engine = tpm_host.SwtpmEngine(profile_dir, timeout=20.0)
+            engine.start()
+            try:
+                probe_rsp = tpm_host.probe(engine)
+                rsp = tpm_host.parse_response(engine.send(STARTUP_CLEAR_CMD))
+                self.assertEqual(struct.unpack_from(">I", rsp, 6)[0], 0)
+                cap = tpm_host.probe(engine)
+                cap = tpm_host.parse_response(engine.send(
+                    tpm_host.probe_command()))
+                self.assertEqual(struct.unpack_from(">I", cap, 6)[0], 0)
+                return probe_rsp, cap
+            finally:
+                engine.stop()
+
         profile = tpm_host.TpmProfile(path).open(create=True)
-        engine = tpm_host.SwtpmEngine(profile.dir, timeout=20.0)
-        engine.start()
         try:
-            tpm_host.probe(engine)
-            rsp = tpm_host.parse_response(engine.send(STARTUP_CLEAR_CMD))
-            self.assertEqual(struct.unpack_from(">I", rsp, 6)[0], 0)
-            cap = tpm_host.parse_response(engine.send(tpm_host.probe_command()))
-            self.assertEqual(struct.unpack_from(">I", cap, 6)[0], 0)
+            probe_rsp, cap = session(profile.dir)
+            # Before TPM2_Startup the engine either refuses with
+            # TPM_RC_INITIALIZE or already answers; both are live engines.
+            self.assertIn(struct.unpack_from(">I", probe_rsp, 6)[0],
+                          (tpm_host.TPM_RC_SUCCESS,
+                           tpm_host.TPM_RC_INITIALIZE))
+            self.assertIn(b"IBM\x00", cap)  # swtpm TPM 2.0 manufacturer
         finally:
-            engine.stop()
             profile.close()
 
-        tpm_host.TpmProfile(path).open(create=False).close()
+        # The closed session sealed the NV store: reopen, verify the sealed
+        # file, then run a second engine on the persisted state.
+        reopened = tpm_host.TpmProfile(path).open(create=False)
         permall = Path(path) / "tpm2-00.permall"
+        state = permall.read_bytes()
+        metadata = json.loads(
+            (Path(path) / "aurora-tpm-profile.json").read_text())
+        self.assertEqual(metadata["permall_size"], len(state))
+        self.assertEqual(metadata["permall_sha256"],
+                         hashlib.sha256(state).hexdigest())
+        try:
+            probe_rsp, _ = session(reopened.dir)
+            self.assertEqual(struct.unpack_from(">I", probe_rsp, 6)[0],
+                             tpm_host.TPM_RC_INITIALIZE)
+        finally:
+            reopened.close()
+
+        tpm_host.TpmProfile(path).open(create=False).close()
         tampered = bytearray(permall.read_bytes())
         tampered[-1] ^= 0x01
         permall.write_bytes(bytes(tampered))

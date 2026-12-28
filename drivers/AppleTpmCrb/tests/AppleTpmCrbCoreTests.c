@@ -128,15 +128,21 @@ static void test_intf_id(void)
 {
     uint32_t value = NTASI_TPM_INTF_ID_VALUE;
 
-    /* InterfaceType = CRB (1), InterfaceVersion = 1, CapCRB, selector CRB. */
+    /* TpmPtp.h layout: InterfaceType = CRB (1) in bits [3:0],
+     * InterfaceVersion = 1 in bits [7:4], CapCRB in bit 14,
+     * InterfaceSelector = CRB (1) in bits [18:17] (so bit 17 is set).
+     * CapLocality is bit 8 and CapCRBIdleBypass is bit 9. */
     check(value == 0x00024011u, "INTF_ID value matches TpmPtp.h");
-    check((value & 0x0000000fu) == 1u, "InterfaceType is CRB");
-    check(((value >> 4) & 0x0000000fu) == 1u, "InterfaceVersion is 1");
-    check((value & (1u << 14)) != 0u, "CapCRB is set");
-    check((value & (1u << 17)) != 0u, "InterfaceSelector CRB is bit 17");
-    /* The two deliberate clears. */
-    check((value & (1u << 15)) == 0u, "CapLocality stays clear");
-    check((value & (1u << 16)) == 0u, "CapCRBIdleBypass stays clear");
+    check((value & 0x0000000fu) == 1u, "InterfaceType is CRB, bits [3:0]");
+    check(((value >> 4) & 0x0000000fu) == 1u, "InterfaceVersion is 1, bits [7:4]");
+    check((value & (1u << 14)) != 0u, "CapCRB is set, bit 14");
+    check((value & (1u << 17)) != 0u, "InterfaceSelector CRB is bit 17, bits [18:17]");
+    /* The two deliberate clears: CapLocality is bit 8, CapCRBIdleBypass is
+     * bit 9. Bits 15 and 16 are CapIFRes and stay clear too. */
+    check((value & (1u << 8)) == 0u, "CapLocality stays clear, bit 8");
+    check((value & (1u << 9)) == 0u, "CapCRBIdleBypass stays clear, bit 9");
+    check((value & (1u << 15)) == 0u, "CapIFRes stays clear, bit 15");
+    check((value & (1u << 16)) == 0u, "CapIFRes stays clear, bit 16");
     /* No stray bits anywhere else: a set CapIFRes bit is how the selector
      * ended up on the wrong bit before. */
     check((value & ~0x00024011u) == 0u, "no other INTF_ID bits are set");
