@@ -52,11 +52,12 @@ __CRT_UUID_DECL(IMFExtendedCameraController, 0xb91ebfee, 0xca03, 0x4af4, 0x8a, 0
 #endif
 
 static const DWORD kVideo = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
-static const DWORD kSource = (DWORD)MF_SOURCE_READER_MEDIASOURCE;
+static const DWORD kWholeCamera = 0xffffffffu; /* MF_CAPTURE_ENGINE_MEDIASOURCE */
 static const LONG kOne = 1 << 24;
 
 static FILE *g_log;
 static const char *g_folder;
+static const char *g_call = "";
 static int g_failed;
 static char g_step[160];
 static volatile LONG64 g_deadline;
@@ -269,22 +270,73 @@ static void Format(IMFSourceReader *reader, const char *camera, DWORD index)
           camera, name, w, h, fps, got, got < fps * .9 ? " (SLOW)" : "", sum / (double)samples, lowest, highest);
 }
 
-static HRESULT Control(IMFSourceReader *reader, ULONG property, IMFExtendedCameraControl **control)
+/*
+ * The camera's switches. The source gives them out only as a service: asked
+ * through IMFSourceReader::GetServiceForStream with GUID_NULL, which is a plain
+ * QueryInterface, it says that there are none. g_call is the call that failed.
+ */
+static HRESULT Control(IMFMediaSource *source, ULONG property, IMFExtendedCameraControl **control)
 {
-    IMFExtendedCameraController *controller;
-    HRESULT hr = reader->GetServiceForStream(kSource, GUID_NULL, __uuidof(IMFExtendedCameraController), (void **)&controller);
+    IMFExtendedCameraController *controller = nullptr;
+    IMFGetService *service = nullptr;
+    HRESULT hr;
 
-    if (FAILED(hr))
-        return hr;
-    hr = controller->GetExtendedCameraControl(kSource, property, control);
-    controller->Release();
+    *control = nullptr;
+    g_call = "IMFGetService";
+    hr = source->QueryInterface(IID_PPV_ARGS(&service));
+    if (SUCCEEDED(hr)) {
+        g_call = "GetService";
+        hr = service->GetService(GUID_NULL, __uuidof(IMFExtendedCameraController), (void **)&controller);
+        service->Release();
+    }
+    if (SUCCEEDED(hr)) {
+        g_call = "GetExtendedCameraControl";
+        hr = controller->GetExtendedCameraControl(kWholeCamera, property, control);
+        controller->Release();
+    }
     return hr;
 }
 
-static HRESULT Set(IMFSourceReader *reader, ULONG property, ULONGLONG flags, const CameraWindowSetting *window)
+static const char *At(HRESULT hr)
+{
+    static char text[64];
+
+    snprintf(text, sizeof(text), FAILED(hr) ? "0x%08lx from %s" : "0x%08lx", (unsigned long)hr, g_call);
+    return text;
+}
+
+/* The same question without that service, as a driver gets it: for the log, to tell where a refusal comes from. */
+static void AskDirectly(IMFMediaSource *source, const char *camera)
+{
+    struct {
+        CameraPropertyHeader header;
+        CameraWindowSetting window;
+    } answer = {};
+    KSPROPERTY property = {};
+    IKsControl *control = nullptr;
+    ULONG returned = 0;
+    HRESULT hr = source->QueryInterface(IID_IKsControl, (void **)&control);
+
+    if (FAILED(hr)) {
+        Say("      %s, asked directly: no IKsControl, 0x%08lx", camera, (unsigned long)hr);
+        return;
+    }
+    property.Set = kExtendedCameraControl;
+    property.Id = kPropertyDigitalWindow;
+    property.Flags = KSPROPERTY_TYPE_GET;
+    answer.header.Version = 1;
+    answer.header.PinId = kFilterScope;
+    answer.header.Size = sizeof(answer);
+    hr = control->KsProperty(&property, sizeof(property), &answer, sizeof(answer), &returned);
+    control->Release();
+    Say("      %s, asked directly for its window: 0x%08lx, %lu bytes, can do 0x%llx, does 0x%llx", camera, (unsigned long)hr,
+        (unsigned long)returned, answer.header.Capability, answer.header.Flags);
+}
+
+static HRESULT Set(IMFMediaSource *source, ULONG property, ULONGLONG flags, const CameraWindowSetting *window)
 {
     IMFExtendedCameraControl *control;
-    HRESULT hr = Control(reader, property, &control);
+    HRESULT hr = Control(source, property, &control);
     BYTE *payload;
     ULONG size;
 
@@ -295,23 +347,27 @@ static HRESULT Set(IMFSourceReader *reader, ULONG property, ULONGLONG flags, con
             memcpy(payload + size - sizeof(*window), window, sizeof(*window));
         control->UnlockPayload();
     }
+    g_call = "SetFlags";
     hr = control->SetFlags(flags);
-    if (SUCCEEDED(hr))
+    if (SUCCEEDED(hr)) {
+        g_call = "CommitSettings";
         hr = control->CommitSettings();
+    }
     control->Release();
     return hr;
 }
 
-static HRESULT Window(IMFSourceReader *reader, ULONGLONG *flags, CameraWindowSetting *window)
+static HRESULT Window(IMFMediaSource *source, ULONGLONG *flags, CameraWindowSetting *window)
 {
     IMFExtendedCameraControl *control;
-    HRESULT hr = Control(reader, kPropertyDigitalWindow, &control);
+    HRESULT hr = Control(source, kPropertyDigitalWindow, &control);
     BYTE *payload;
     ULONG size;
 
     if (FAILED(hr))
         return hr;
     *flags = control->GetFlags();
+    g_call = "LockPayload";
     hr = control->LockPayload(&payload, &size);
     if (SUCCEEDED(hr)) {
         if (size >= sizeof(*window))
@@ -367,7 +423,7 @@ static BYTE *Average(IMFSourceReader *reader, UINT32 w, UINT32 h, int skip, int 
     return mean;
 }
 
-static void Effects(IMFSourceReader *reader)
+static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
 {
     const UINT32 w = 1920, h = 1080;
     const CameraWindowSetting full = { 0, 0, kOne, 0 }, middle = { kOne / 4, kOne / 4, kOne / 2, 0 };
@@ -398,13 +454,13 @@ static void Effects(IMFSourceReader *reader)
         return;
 
     Step(25, "noise filter");
-    hr = Set(reader, kPropertyVideoTemporalDenoising, kDenoisingOff, nullptr);
-    Check(SUCCEEDED(hr), "noise filter off: 0x%08lx", (unsigned long)hr);
-    hr = Set(reader, kPropertyDigitalWindow, kWindowManual, &full);
-    Check(SUCCEEDED(hr), "whole view: 0x%08lx", (unsigned long)hr);
+    hr = Set(source, kPropertyVideoTemporalDenoising, kDenoisingOff, nullptr);
+    Check(SUCCEEDED(hr), "noise filter off: %s", At(hr));
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &full);
+    Check(SUCCEEDED(hr), "whole view: %s", At(hr));
     BYTE *plain = Average(reader, w, h, 15, 15, &noisy);
-    hr = Set(reader, kPropertyVideoTemporalDenoising, kDenoisingOn, nullptr);
-    Check(SUCCEEDED(hr), "noise filter on: 0x%08lx", (unsigned long)hr);
+    hr = Set(source, kPropertyVideoTemporalDenoising, kDenoisingOn, nullptr);
+    Check(SUCCEEDED(hr), "noise filter on: %s", At(hr));
     BYTE *clean = Average(reader, w, h, 30, 15, &quiet);
     if (plain && clean) {
         Check(quiet < noisy * .7, "change from picture to picture: %.2f without the noise filter, %.2f with it", noisy, quiet);
@@ -412,8 +468,8 @@ static void Effects(IMFSourceReader *reader)
     }
 
     Step(25, "fixed window");
-    hr = Set(reader, kPropertyDigitalWindow, kWindowManual, &middle);
-    Check(SUCCEEDED(hr), "window on the middle: 0x%08lx", (unsigned long)hr);
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &middle);
+    Check(SUCCEEDED(hr), "window on the middle: %s", At(hr));
     BYTE *closer = Average(reader, w, h, 15, 5, nullptr);
     if (clean && closer) {
         for (UINT32 y = 0; y < h / 2; y++)
@@ -430,28 +486,28 @@ static void Effects(IMFSourceReader *reader)
         Save("effects window.bmp", closer, w, h, 8);
     }
 
-    hr = Set(reader, kPropertyDigitalWindow, kWindowAutoFaceFraming, nullptr);
-    Check(SUCCEEDED(hr), "automatic framing on: 0x%08lx", (unsigned long)hr);
+    hr = Set(source, kPropertyDigitalWindow, kWindowAutoFaceFraming, nullptr);
+    Check(SUCCEEDED(hr), "automatic framing on: %s", At(hr));
     Say("      now move a little to the left and to the right for 10 seconds");
     for (int second = 1; second <= 10; second++) {
         Step(15, "automatic framing");
         BYTE *mean = Average(reader, w, h, 29, 1, nullptr);
 
-        hr = Window(reader, &flags, &now);
+        hr = Window(source, &flags, &now);
         Say("      %2d s: window x %.2f y %.2f size %.2f", second, now.OriginX / (double)kOne, now.OriginY / (double)kOne,
             now.WindowSize / (double)kOne);
         if (mean && second == 10)
             Save("effects automatic framing.bmp", mean, w, h, 8);
         free(mean);
     }
-    Check(SUCCEEDED(hr) && flags == kWindowAutoFaceFraming && now.WindowSize < kOne, "automatic framing gives a closer view: 0x%08lx, mode %llu",
-          (unsigned long)hr, flags);
+    Check(SUCCEEDED(hr) && flags == kWindowAutoFaceFraming && now.WindowSize < kOne, "automatic framing gives a closer view: %s, mode %llu",
+          At(hr), flags);
     /* Nobody in the view: the middle at 1.5x. */
     if (labs(now.OriginX - kOne / 6) < kOne / 200 && labs(now.WindowSize - kOne / 3 * 2) < kOne / 200)
         Say("NOTE  no face was found at the end");
-    hr = Set(reader, kPropertyDigitalWindow, kWindowManual, &full);
-    Check(SUCCEEDED(hr), "whole view again: 0x%08lx", (unsigned long)hr);
-    Set(reader, kPropertyVideoTemporalDenoising, kDenoisingAuto, nullptr);
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &full);
+    Check(SUCCEEDED(hr), "whole view again: %s", At(hr));
+    Set(source, kPropertyVideoTemporalDenoising, kDenoisingAuto, nullptr);
     free(plain);
     free(clean);
     free(closer);
@@ -478,11 +534,16 @@ static void Test(IMFActivate *device, const char *camera, bool effects, bool mai
     if (!Check(SUCCEEDED(hr), "%s opens: 0x%08lx", camera, (unsigned long)hr))
         goto out;
 
-    hr = Control(reader, kPropertyDigitalWindow, &control);
-    if (main && effects)
-        Check(SUCCEEDED(hr) && control->GetCapabilities() == kWindowAutoFaceFraming, "the camera service uses the plug-in: 0x%08lx", (unsigned long)hr);
-    else
-        Check(FAILED(hr), "%s: no plug-in, as expected (0x%08lx)", camera, (unsigned long)hr);
+    AskDirectly(source, camera);
+    hr = Control(source, kPropertyDigitalWindow, &control);
+    if (main && effects) {
+        const ULONGLONG can = control ? control->GetCapabilities() : 0;
+
+        Check(SUCCEEDED(hr) && can == kWindowAutoFaceFraming, "the camera service uses the plug-in: %s, can do 0x%llx", At(hr), can);
+    } else {
+        /* A source that cannot even be asked says nothing about the plug-in. */
+        Check(FAILED(hr) && strcmp(g_call, "IMFGetService"), "%s: no plug-in, as expected (%s)", camera, At(hr));
+    }
     if (control)
         control->Release();
 
@@ -491,7 +552,7 @@ static void Test(IMFActivate *device, const char *camera, bool effects, bool mai
         Format(reader, camera, i);
     }
     if (main && effects)
-        Effects(reader);
+        Effects(source, reader);
 out:
     Step(30, "closing %s", camera);
     if (reader)
