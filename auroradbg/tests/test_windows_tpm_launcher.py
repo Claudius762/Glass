@@ -19,7 +19,8 @@ class WindowsTpmLauncherTests(unittest.TestCase):
             "grep -Fq -- '--attach-tpm' \"$RUN_GUEST_TOOL\""
         )
         attach = self.source.index("RUN_GUEST_ARGS+=(--attach-tpm)")
-        invoke = self.source.index("\"$PYTHON\" \"$RUN_GUEST_TOOL\"")
+        invoke = self.source.index(
+            '"$PYTHON" proxyclient/tools/run_guest.py')
         self.assertLess(guard, attach)
         self.assertLess(attach, invoke)
         self.assertIn("--abort-on-script-error", self.source)
@@ -39,7 +40,14 @@ class WindowsTpmLauncherTests(unittest.TestCase):
             ),
             1,
         )
-        self.assertNotIn('proxyclient/tools/run_guest.py \\', self.source)
+        # The final invocation stays literal: test_mu pins it after the
+        # backing-pool block. It runs with M1N1_DIR as the working directory.
+        self.assertEqual(
+            self.source.count(
+                '"$PYTHON" proxyclient/tools/run_guest.py \\'
+            ),
+            2,
+        )
 
     def test_launcher_script_syntax(self):
         subprocess.run(["bash", "-n", str(LAUNCHER)], check=True)

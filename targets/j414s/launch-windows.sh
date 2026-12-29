@@ -1000,11 +1000,11 @@ if ((PAUSE_BEFORE_GUEST)); then
     RUN_GUEST_ARGS+=(-S)
 fi
 if [[ -n "$RAMDISK_IMAGE" ]]; then
-    "$PYTHON" "$RUN_GUEST_TOOL" \
+    "$PYTHON" proxyclient/tools/run_guest.py \
         "${RUN_GUEST_ARGS[@]}" \
         "$MU_FIRMWARE"
 else
-    exec "$PYTHON" "$RUN_GUEST_TOOL" \
+    exec "$PYTHON" proxyclient/tools/run_guest.py \
         "${RUN_GUEST_ARGS[@]}" \
         "$MU_FIRMWARE"
 fi
