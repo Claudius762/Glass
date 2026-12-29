@@ -33,6 +33,9 @@ WINPE_PROFILE_DIR="${AURORA_WINPE_PROFILE_DIR:-${NTASI_WINPE_PROFILE_DIR:-}}"
 WINPE_MANIFEST_EXPECTED_SHA256="${AURORA_WINPE_MANIFEST_SHA256:-${NTASI_WINPE_MANIFEST_SHA256:-}}"
 WINPE_IMAGE="${AURORA_WINPE_IMAGE:-}"
 WINPE_IMAGE_EXPECTED_SHA256="${AURORA_WINPE_IMAGE_SHA256:-}"
+TPM_ENABLED="${AURORADBG_TPM:-0}"
+TPM_PROFILE="${AURORADBG_TPM_PROFILE:-}"
+TPM_CREATE="${AURORADBG_TPM_CREATE:-0}"
 MU_LOG_DIR="${MU_LOG_DIR:-$REPO_DIR/build/m2-pro-readiness/logs}"
 REBOOT=1
 PAUSE_BEFORE_GUEST=0
@@ -145,6 +148,60 @@ M1N1_IMAGE=""
 M1N1_PROXY_CLIENT="$M1N1_DIR/proxyclient/m1n1/proxy.py"
 RUN_GUEST_TOOL="$M1N1_DIR/proxyclient/tools/run_guest.py"
 MU_PROFILE_VERIFIER="$MU_DIR/Tools/verify-windows-profile.py"
+
+# TPM handoff is opt-in and off by default, so the normal j414s launch does
+# not depend on the optional run_guest.py TPM options and never exposes a
+# mode-0 CRB that answers TPM_RC_FAILURE. Enable with AURORADBG_TPM=1 and an
+# explicit profile directory (AURORADBG_TPM_PROFILE; relative paths are
+# resolved here, before the launcher changes into M1N1_DIR).
+# AURORADBG_TPM_CREATE=1 asks run_guest to create that profile fresh. The
+# launcher refuses inconsistent values instead of silently ignoring them.
+case "$TPM_ENABLED" in
+    0|1) ;;
+    *)
+        printf 'AURORADBG_TPM must be 0 or 1\n' >&2
+        exit 2
+        ;;
+esac
+case "$TPM_CREATE" in
+    0|1) ;;
+    *)
+        printf 'AURORADBG_TPM_CREATE must be 0 or 1\n' >&2
+        exit 2
+        ;;
+esac
+if [[ "$TPM_ENABLED" == "1" ]]; then
+    if [[ -z "$TPM_PROFILE" ]]; then
+        if [[ "$TPM_CREATE" == "1" ]]; then
+            printf 'AURORADBG_TPM_CREATE=1 requires AURORADBG_TPM_PROFILE\n' >&2
+        else
+            printf 'AURORADBG_TPM=1 requires AURORADBG_TPM_PROFILE\n' >&2
+        fi
+        exit 2
+    fi
+    if [[ "$TPM_PROFILE" != /* ]]; then
+        TPM_PROFILE="$PWD/$TPM_PROFILE"
+    fi
+    [[ -f "$RUN_GUEST_TOOL" ]] || {
+        printf 'Missing m1n1 run_guest.py for TPM handoff: %s\n' "$RUN_GUEST_TOOL" >&2
+        exit 1
+    }
+    grep -Fq -- '--attach-tpm' "$RUN_GUEST_TOOL" &&
+        grep -Fq -- '--tpm-profile' "$RUN_GUEST_TOOL" &&
+        grep -Fq -- '--tpm-create' "$RUN_GUEST_TOOL" || {
+            printf 'm1n1 run_guest.py has no TPM handoff support (--attach-tpm/--tpm-profile/--tpm-create)\n' >&2
+            exit 1
+        }
+else
+    [[ -z "$TPM_PROFILE" ]] || {
+        printf 'AURORADBG_TPM_PROFILE requires AURORADBG_TPM=1\n' >&2
+        exit 2
+    }
+    [[ "$TPM_CREATE" != "1" ]] || {
+        printf 'AURORADBG_TPM_CREATE=1 requires AURORADBG_TPM=1\n' >&2
+        exit 2
+    }
+fi
 
 [[ -n "$M1N1_ARTIFACT_DIR" ]] || {
     printf '%s\n' 'Missing required --m1n1-artifacts; mutable checkout builds are forbidden' >&2
@@ -966,23 +1023,16 @@ if [[ -n "$RAMDISK_IMAGE" ]]; then
     RUN_GUEST_ARGS+=(--proxy-heap-size "$PROXY_HEAP_SIZE")
     RUN_GUEST_ARGS+=(-a "$RAMDISK_PADDING" -a "$RAMDISK_HEADER" -a "$RAMDISK_IMAGE")
 fi
-# Attach the emulated TPM CRB before hv.start(). Mu publishes TPM2 and
-# MSFT0101 only when /chosen/aura,tpm-base is present in the uploaded ADT;
-# run_guest verifies the exact 8-byte little-endian base before starting.
-grep -Fq -- '--attach-tpm' "$RUN_GUEST_TOOL" || {
-    printf 'm1n1 run_guest.py has no TPM handoff support\n' >&2
-    exit 1
-}
-RUN_GUEST_ARGS+=(--attach-tpm)
-if [[ -n "${AURORADBG_TPM_PROFILE:-}" ]]; then
-    RUN_GUEST_ARGS+=(--tpm-profile "$AURORADBG_TPM_PROFILE")
-fi
-if [[ "${AURORADBG_TPM_CREATE:-0}" == "1" ]]; then
-    [[ -n "${AURORADBG_TPM_PROFILE:-}" ]] || {
-        printf 'AURORADBG_TPM_CREATE=1 requires AURORADBG_TPM_PROFILE\n' >&2
-        exit 2
-    }
-    RUN_GUEST_ARGS+=(--tpm-create)
+# Opt-in TPM CRB handoff before hv.start(). Mu publishes TPM2 and MSFT0101
+# only when /chosen/aura,tpm-base is present in the uploaded ADT; run_guest
+# verifies the exact 8-byte little-endian base before starting. Only the
+# explicit AURORADBG_TPM=1 path passes these options; the default launch is
+# unchanged from the pre-TPM command line.
+if [[ "$TPM_ENABLED" == "1" ]]; then
+    RUN_GUEST_ARGS+=(--attach-tpm --tpm-profile "$TPM_PROFILE")
+    if [[ "$TPM_CREATE" == "1" ]]; then
+        RUN_GUEST_ARGS+=(--tpm-create)
+    fi
 fi
 # ABG's compact preload installs the xHCI stage-2 aliases, measured USB3
 # handoff, and managed HV control socket after hv.init() and before hv.start().
