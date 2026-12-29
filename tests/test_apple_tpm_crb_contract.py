@@ -181,6 +181,21 @@ class AppleTpmCrbSourceContract(unittest.TestCase):
         self.assertNotIn("NTASI_TPM2_ACPI_CONTROL_AREA_OFFSET, locality_base",
                          build)
 
+    def test_crs_type_flags_comment_says_static_type(self):
+        # TypeSpecificFlags byte 0x01 has bit 5 clear: per ACPICA TtpDecode
+        # (and Mu's AmlLib IsTypeStatic=TRUE) that means TypeStatic, not
+        # "not static". The header comment once said the opposite (ERRORS A8).
+        header_text = re.sub(r"\s+", " ", self.header)
+        self.assertIn("static type", header_text)
+        self.assertNotIn("not static", header_text)
+        crs = self.source[self.source.index("ntasi_tpm_acpi_build_crs("):]
+        crs = crs[:crs.index("\n}\n")]
+        self.assertIn("static type (bit 5 clear)", crs)
+        self.assertIn("out[5] = 0x01u;", crs)
+        self.assertRegex(
+            self.c_tests,
+            r"0x01,\s*/\* RW, non-cacheable, static \*/")
+
     def test_core_functions_are_declared_and_defined(self):
         header_call = re.sub(r"\s+", " ", self.header)
         for name in CORE_FUNCTIONS:
