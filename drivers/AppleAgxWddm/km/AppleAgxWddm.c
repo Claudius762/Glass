@@ -3217,9 +3217,11 @@ static BOOLEAN AgxwUnifiedKeepContext(const AGXW_ADAPTER *Adapter)
  *   gate holds DisplayVsyncRundown across DxgkCbNotifyInterrupt: the timer is
  *   deleted with wait and the rundown waited, as AgxwFinalizeDisplayFlip does.
  *   A Stop exit leaves that wait to Remove (Remove always precedes Unload).
- * Left running: the DCP owner's service thread (no DxgkCb; the image and the
- * PDO are pinned at the arm's consumption) and a queued G17 journal work item
- * (registry only). PASSIVE. Idempotent. */
+ * Left running: the DCP owner's service thread (the image and the PDO are
+ * pinned at the arm's consumption) and a queued G17 journal work item (registry
+ * only). While its interrupt has not been seen, that thread synchronizes
+ * through DxgkCbSynchronizeExecution; on a Remove exit AgxwCloseDxgkBoundary
+ * ends that. PASSIVE. Idempotent. */
 static VOID AgxwUnifiedKeepAndCancelCallbacks(PAGXW_ADAPTER Adapter, BOOLEAN WaitVsyncWorker)
 {
     PEX_TIMER vsyncTimer;
@@ -3278,6 +3280,8 @@ static VOID AgxwUnifiedKeepAndCancelCallbacks(PAGXW_ADAPTER Adapter, BOOLEAN Wai
         AgxwCompletionStopThread(Adapter, FALSE);
         AgxwDisplayStopThread(Adapter, FALSE);
         AgxwG17StopPrimaryPoolHelpers(Adapter);
+        /* Last: this context outlives dxgkrnl's device handle. */
+        AgxwCloseDxgkBoundary(Adapter);
     }
 }
 
