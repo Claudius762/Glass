@@ -2209,6 +2209,9 @@ static void AopPollThreadRoutine(_In_ PVOID StartContext)
             if (!quiet && dev->Live.BootStage == 4u)
                 AopQuietSensors(dev);
             quiet = TRUE;
+            /* A handle kept here would keep an old AppleAopAudio in memory through an update. */
+            if (dev->UseAopBroker)
+                AopBrokerClose(dev);
             if (KeWaitForMultipleObjects(RTL_NUMBER_OF(waitEvents), waitEvents, WaitAny, Executive,
                                          KernelMode, FALSE, NULL, NULL) == STATUS_WAIT_0)
                 break;
@@ -2216,7 +2219,9 @@ static void AopPollThreadRoutine(_In_ PVOID StartContext)
         }
         if (quiet) {
             quiet = FALSE;
-            if (dev->Live.BootStage == 4u)
+            if (dev->UseAopBroker)
+                AopBootAndConfigureSensorsBroker(dev, 120u);
+            else if (dev->Live.BootStage == 4u)
                 AopConfigureAllSensors(dev);
         }
 
