@@ -158,6 +158,9 @@ static void verify_all_21_profiles_and_mesa(void)
 
     struct agxw_adapter_identity unknown = {0};
     wchar_t fallback[AGXW_ADAPTER_NAME_CCH];
+    wchar_t architecture[AGXW_ARCH_NAME_CCH];
+    CHECK(!agxw_gpu_architecture(&unknown, architecture) &&
+          wcscmp(architecture, L"AGX") == 0, "unmeasured architecture");
     agxw_adapter_name(&unknown, fallback);
     CHECK(wcscmp(fallback, L"Apple Silicon AGX GPU") == 0, "unmeasured GPU");
 
@@ -201,6 +204,8 @@ static void verify_all_21_profiles_and_mesa(void)
         CHECK(swprintf(expected, AGXW_ADAPTER_NAME_CCH, L"Apple Silicon AGX GPU G%u%lc",
                        e->expect_gen, (wint_t)e->expect_variant) > 0, e->label);
         CHECK(wcscmp(actual, expected) == 0, e->label);
+        CHECK(agxw_gpu_architecture(&identity, architecture) &&
+              wcscmp(architecture, wcsrchr(expected, L' ') + 1) == 0, e->label);
 
         /* Bridge exact KMD GET_PARAMS blob into Mesa's struct drm_asahi_params_global. */
         struct drm_asahi_params_global drm;

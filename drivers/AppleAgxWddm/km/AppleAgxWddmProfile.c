@@ -195,6 +195,8 @@ NTSTATUS AgxwQueryGpuVersion(PAGXW_ADAPTER Adapter,
     version = (struct agxw_gpu_version_wire *)Query->pOutputData;
     RtlZeroMemory(version, Query->OutputDataSize);
     RtlCopyMemory(version->BiosVersion, bios, sizeof(bios));
-    agxw_adapter_name(&Adapter->Identity, version->GpuArchitecture);
+    /* Windows 11 ARM64 returns only the first 16 characters to KMT clients.
+     * Report the architecture code here and keep branding in the adapter name. */
+    agxw_gpu_architecture(&Adapter->Identity, version->GpuArchitecture);
     return STATUS_SUCCESS;
 }

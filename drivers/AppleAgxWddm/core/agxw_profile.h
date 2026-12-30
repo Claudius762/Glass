@@ -83,7 +83,10 @@ uint32_t agxw_profile_chip_variant(const struct agxw_hardware_profile *profile);
 uint32_t agxw_profile_t6050_variant_byte(const struct agxw_hardware_profile *profile);
 /* KMTQAITYPE_GPUVERSION reserves 32 WCHARs including the terminator. */
 #define AGXW_ADAPTER_NAME_CCH 32u
+#define AGXW_ARCH_NAME_CCH 5u
 struct agxw_adapter_identity;
+int agxw_gpu_architecture(const struct agxw_adapter_identity *identity,
+                          wchar_t name[AGXW_ARCH_NAME_CCH]);
 void agxw_adapter_name(const struct agxw_adapter_identity *identity,
                        wchar_t name[AGXW_ADAPTER_NAME_CCH]);
 int agxw_profile_in_driver_range(const struct agxw_hardware_profile *profile,

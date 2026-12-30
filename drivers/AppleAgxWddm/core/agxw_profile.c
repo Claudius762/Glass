@@ -510,26 +510,44 @@ uint32_t agxw_profile_t6050_variant_byte(const struct agxw_hardware_profile *pro
 
 /* Use the same GPU generation and ASCII variant that GET_PARAMS reports.
  * A chip ID alone cannot distinguish every variant, even on one SoC. */
+int agxw_gpu_architecture(const struct agxw_adapter_identity *identity,
+                          wchar_t name[AGXW_ARCH_NAME_CCH])
+{
+    const uint32_t gen = identity->gpu_generation;
+    const uint32_t variant = identity->gpu_variant;
+
+    if (gen < 10u || gen > 99u || variant < 'A' || variant > 'Z') {
+        name[0] = L'A';
+        name[1] = L'G';
+        name[2] = L'X';
+        name[3] = L'\0';
+        return 0;
+    }
+    name[0] = L'G';
+    name[1] = (wchar_t)(L'0' + gen / 10u);
+    name[2] = (wchar_t)(L'0' + gen % 10u);
+    name[3] = (wchar_t)variant;
+    name[4] = L'\0';
+    return 1;
+}
+
 void agxw_adapter_name(const struct agxw_adapter_identity *identity,
                        wchar_t name[AGXW_ADAPTER_NAME_CCH])
 {
     static const wchar_t prefix[] = L"Apple Silicon AGX GPU";
-    const uint32_t gen = identity->gpu_generation;
-    const uint32_t variant = identity->gpu_variant;
+    wchar_t arch[AGXW_ARCH_NAME_CCH];
     size_t n = 0;
 
-    _Static_assert(sizeof(prefix) / sizeof(prefix[0]) + 5 <= AGXW_ADAPTER_NAME_CCH,
-                   "adapter name does not fit GPUVERSION");
+    _Static_assert(sizeof(prefix) / sizeof(prefix[0]) + AGXW_ARCH_NAME_CCH <=
+                   AGXW_ADAPTER_NAME_CCH, "adapter name does not fit");
     while (prefix[n] != L'\0') {
         name[n] = prefix[n];
         n++;
     }
-    if (gen >= 10u && gen <= 99u && variant >= 'A' && variant <= 'Z') {
+    if (agxw_gpu_architecture(identity, arch)) {
         name[n++] = L' ';
-        name[n++] = L'G';
-        name[n++] = (wchar_t)(L'0' + gen / 10u);
-        name[n++] = (wchar_t)(L'0' + gen % 10u);
-        name[n++] = (wchar_t)variant;
+        for (size_t i = 0; arch[i] != L'\0'; i++)
+            name[n++] = arch[i];
     }
     name[n] = L'\0';
 }
