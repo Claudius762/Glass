@@ -153,6 +153,8 @@ def check_built_inf_and_sys():
         section, hwid = (part.strip() for part in entry.split(","))
         name = inf["Strings"][token.strip("%")].strip('"')
         score = int(inf[section + ".NT"]["FeatureScore"], 16)
+        if hwid.startswith(r"ACPI\NTAS6") and section != "AppleAgxWddm_Legacy":
+            raise SystemExit(f"{hwid} must retain the legacy install path")
         models[hwid] = (name, score)
     generic = "Apple Silicon AGX GPU"
     fallback, fallback_score = models[r"ACPI\AURAAGX0"]
@@ -162,9 +164,24 @@ def check_built_inf_and_sys():
         name, score = models[hwid]
         if name != f"{generic} {gpu}" or score >= fallback_score:
             raise SystemExit(f"{hwid}: expected {gpu} ahead of fallback, got {name} ({score:02X})")
+    # The legacy NTAS0024 publisher must never pick the unified start path.
+    legacy_name, legacy_score = models[r"ACPI\NTAS0024"]
+    if legacy_name != generic:
+        raise SystemExit(f"Wrong legacy fallback: {legacy_name}")
+    for chip in ("6000", "6001", "6002", "6020", "6021", "6022"):
+        name, score = models["ACPI\\NTAS" + chip]
+        if name != models["ACPI\\AURA" + chip][0] or score >= legacy_score:
+            raise SystemExit(f"Wrong legacy name or rank for T{chip}")
+    for suffix in ("", ".Services", ".HW", ".SoftwareSettings"):
+        legacy = dict(inf["AppleAgxWddm_Device.NT" + suffix])
+        specific = dict(inf["AppleAgxWddm_Legacy.NT" + suffix])
+        if not suffix:
+            del legacy["featurescore"], specific["featurescore"]
+        if specific != legacy:
+            raise SystemExit(f"Legacy install settings diverged in {suffix}")
     if "AURA6032" in inf_text:
         raise SystemExit("SCOPE VIOLATION: T6032 (AURA6032) must not be listed in INF")
-    print(f"[inf/sys] PASS: verified {len(EXPECTED_INF_GPUS)}/21 ACPI model names and ranks (AURA6032 absent) & {sys_path.stat().st_size} B ARM64 .sys")
+    print(f"[inf/sys] PASS: verified {len(EXPECTED_INF_GPUS)}/21 unified + 6 legacy ACPI model names and ranks (AURA6032 absent) & {sys_path.stat().st_size} B ARM64 .sys")
 
 
 def run_c_e2e():

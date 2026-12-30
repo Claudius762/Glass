@@ -13,7 +13,7 @@
 ;                     the unified adapter. Live ADT still selects the profile
 ;                     when the hardware ID is generic.
 ;
-;   ACPI\NTAS0024  -- legacy adapter shared by G13S and G14S.
+;   ACPI\NTAS0024  -- legacy WDDM adapter with optional NTAS6xxx _CID.
 ;
 ;   Root\AppleAgxWddm -- the capability probe (CAPS-PROBE.md). Root-enumerated
 ;                     devices are never created by enumeration; one exists only
@@ -37,7 +37,7 @@ Signature   = "$WINDOWS NT$"
 Class       = Display
 ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ProviderString%
-DriverVer   = 12/30/2026,0.1.990.15
+DriverVer   = 12/30/2026,0.1.990.16
 CatalogFile = AppleAgxWddm.cat
 PnpLockdown = 1
 
@@ -63,6 +63,12 @@ asahi_d3dkmt_icd.json     = 1,,
 %StdMfg% = Standard,NT$ARCH$.10.0...26100
 
 [Standard.NT$ARCH$.10.0...26100]
+%AppleAgxWddm.NTAS6000Desc%    = AppleAgxWddm_Legacy, ACPI\NTAS6000
+%AppleAgxWddm.NTAS6001Desc%    = AppleAgxWddm_Legacy, ACPI\NTAS6001
+%AppleAgxWddm.NTAS6002Desc%    = AppleAgxWddm_Legacy, ACPI\NTAS6002
+%AppleAgxWddm.NTAS6020Desc%    = AppleAgxWddm_Legacy, ACPI\NTAS6020
+%AppleAgxWddm.NTAS6021Desc%    = AppleAgxWddm_Legacy, ACPI\NTAS6021
+%AppleAgxWddm.NTAS6022Desc%    = AppleAgxWddm_Legacy, ACPI\NTAS6022
 %AppleAgxWddm.DeviceDesc%      = AppleAgxWddm_Device, ACPI\NTAS0024
 %AppleAgxWddm.T6030DeviceDesc% = AppleAgxWddm_Unified_Device, ACPI\AURA6030
 %AppleAgxWddm.T6031DeviceDesc% = AppleAgxWddm_Unified_Device, ACPI\AURA6031
@@ -132,6 +138,23 @@ HKR,, HardwareInformation.AdapterString, %REG_SZ%, "Apple Silicon AGX GPU"
 HKR,, HardwareInformation.ChipType, %REG_SZ%, "Apple Silicon AGX GPU"
 HKR,, HardwareInformation.DacType, %REG_SZ%, "Integrated RAMDAC"
 HKR,, HardwareInformation.BiosString, %REG_SZ%, "Aurora Mu UEFI"
+
+; The NTAS6xxx compatible IDs prefer the legacy path over NTAS0024.
+; Keep all four sections in sync with AppleAgxWddm_Device except rank.
+[AppleAgxWddm_Legacy.NT]
+FeatureScore = D5
+CopyFiles    = AppleAgxWddm_Driver, AppleAgxWddm_UMD
+AddReg       = AppleAgxWddm_SoftwareDeviceSettings, AppleAgxWddm_VulkanIcd, AppleAgxWddm_RtcUtc, AppleAgxWddm_Tunables
+DelReg       = AppleAgxWddm_LegacyHybridSettings, AppleAgxWddm_ObsoletePostPolicy
+
+[AppleAgxWddm_Legacy.NT.Services]
+AddService = AppleAgxWddm, 0x00000002, AppleAgxWddm_Service_Inst
+
+[AppleAgxWddm_Legacy.NT.HW]
+AddReg = AppleAgxWddm_Security_AddReg
+
+[AppleAgxWddm_Legacy.NT.SoftwareSettings]
+AddReg = AppleAgxWddm_SoftwareDeviceSettings
 
 [AppleAgxWddm_Device.NT]
 FeatureScore = D6
@@ -203,6 +226,12 @@ HKLM,"SYSTEM\CurrentControlSet\Control\TimeZoneInformation","RealTimeIsUniversal
 ProviderString                = "Aurora Silicon"
 StdMfg                        = "Aurora Silicon"
 DiskName                      = "Aurora Silicon AGX WDDM Installation Disk"
+AppleAgxWddm.NTAS6000Desc    = "Apple Silicon AGX GPU G13S"
+AppleAgxWddm.NTAS6001Desc    = "Apple Silicon AGX GPU G13C"
+AppleAgxWddm.NTAS6002Desc    = "Apple Silicon AGX GPU G13D"
+AppleAgxWddm.NTAS6020Desc    = "Apple Silicon AGX GPU G14S"
+AppleAgxWddm.NTAS6021Desc    = "Apple Silicon AGX GPU G14C"
+AppleAgxWddm.NTAS6022Desc    = "Apple Silicon AGX GPU G14D"
 AppleAgxWddm.DeviceDesc       = "Apple Silicon AGX GPU"
 AppleAgxWddm.T6030DeviceDesc  = "Apple Silicon AGX GPU G15S"
 AppleAgxWddm.T6031DeviceDesc  = "Apple Silicon AGX GPU G15C"
