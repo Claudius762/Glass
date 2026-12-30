@@ -997,6 +997,23 @@ VOID AppleAopEvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Outpu
 
 /* ------------------------------------------------------------------ PnP -- */
 
+/*
+ * May Windows take the running device away, to install a new package for example? The AOP starts
+ * once per hardware reset, so only if a new driver can go on with it (AppleAopHandoverCore.h).
+ * Elsewhere sound, microphones and the sensors behind the broker would be gone: refusing keeps this
+ * driver at work and makes the installer ask for a restart (3010). Restart, shutdown and sleep do
+ * not ask this. The J414s path attaches to a running AOP and may go.
+ */
+static NTSTATUS AppleAopEvtQueryGoAway(WDFDEVICE Device)
+{
+    PNTASI_AOP_ADAPTER adapter = AppleAopGetContext(Device);
+
+    if ((adapter->T8152 != NULL && !AppleAopT8152MayGo(adapter->T8152)) ||
+        (adapter->T6030 != NULL && adapter->T6030->AopBooted))
+        return STATUS_DEVICE_BUSY;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS AppleAopEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
@@ -1027,6 +1044,8 @@ NTSTATUS AppleAopEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     pnp.EvtDeviceReleaseHardware = AppleAopEvtReleaseHardware;
     pnp.EvtDeviceD0Entry = AppleAopEvtD0Entry;
     pnp.EvtDeviceD0Exit = AppleAopEvtD0Exit;
+    pnp.EvtDeviceQueryStop = AppleAopEvtQueryGoAway;
+    pnp.EvtDeviceQueryRemove = AppleAopEvtQueryGoAway;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
 
     WdfDeviceInitSetIoType(DeviceInit, WdfDeviceIoBuffered);

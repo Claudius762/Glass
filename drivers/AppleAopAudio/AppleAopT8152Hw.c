@@ -32,6 +32,8 @@
 typedef struct _NTASI_AOP_BROKER_CTX {
     PNTASI_AOP_T8152_STATE State;
     EX_RUNDOWN_REF Rundown; /* held by every request that uses State */
+    LONG Handles;           /* H12: open handles, and one for the driver itself */
+    KEVENT Closed;          /* the last of them went */
 } NTASI_AOP_BROKER_CTX, *PNTASI_AOP_BROKER_CTX;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(NTASI_AOP_BROKER_CTX, T8152BrokerGetContext)
@@ -128,6 +130,57 @@ static VOID T8152BrokerEvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request,
     WdfRequestCompleteWithInformation(Request, status, written);
 }
 
+static VOID T8152BrokerHandleGone(PNTASI_AOP_BROKER_CTX Ctx)
+{
+    if (InterlockedDecrement(&Ctx->Handles) == 0)
+        KeSetEvent(&Ctx->Closed, IO_NO_INCREMENT, FALSE);
+}
+
+/* H12: no new handle once the release has begun. */
+static VOID T8152BrokerEvtFileCreate(WDFDEVICE Device, WDFREQUEST Request, WDFFILEOBJECT FileObject)
+{
+    PNTASI_AOP_BROKER_CTX ctx = T8152BrokerGetContext(Device);
+
+    UNREFERENCED_PARAMETER(FileObject);
+    if (!ExAcquireRundownProtection(&ctx->Rundown)) {
+        WdfRequestComplete(Request, STATUS_DEVICE_NOT_READY);
+        return;
+    }
+    InterlockedIncrement(&ctx->Handles);
+    ExReleaseRundownProtection(&ctx->Rundown);
+    WdfRequestComplete(Request, STATUS_SUCCESS);
+}
+
+static VOID T8152BrokerEvtFileClose(WDFFILEOBJECT FileObject)
+{
+    T8152BrokerHandleGone(T8152BrokerGetContext(WdfFileObjectGetDevice(FileObject)));
+}
+
+/*
+ * H12: requests fail from here on, the sensor driver closes its handle at the next one, and this
+ * image can go once that handle is closed. A client that does not notice in time costs a restart,
+ * not a hang.
+ */
+static VOID T8152DeleteBrokerControlDevice(PNTASI_AOP_T8152_STATE State)
+{
+    PNTASI_AOP_BROKER_CTX ctx;
+    LARGE_INTEGER limit;
+
+    if (State->BrokerDevice == NULL)
+        return;
+    ctx = T8152BrokerGetContext(State->BrokerDevice);
+    ExWaitForRundownProtectionRelease(&ctx->Rundown);
+    ExRundownCompleted(&ctx->Rundown);
+    ctx->State = NULL;
+    T8152BrokerHandleGone(ctx);
+    limit.QuadPart = -(LONGLONG)NTASI_T8152_BROKER_CLOSE_MS * 10000LL;
+    if (KeWaitForSingleObject(&ctx->Closed, Executive, KernelMode, FALSE, &limit) !=
+        STATUS_SUCCESS)
+        T8152_LOG(DPFLTR_WARNING_LEVEL, "a client keeps the sensor broker open");
+    WdfObjectDelete(State->BrokerDevice);
+    State->BrokerDevice = NULL;
+}
+
 static VOID T8152CreateBrokerControlDevice(PNTASI_AOP_T8152_STATE State)
 {
     DECLARE_CONST_UNICODE_STRING(sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)");
@@ -135,6 +188,8 @@ static VOID T8152CreateBrokerControlDevice(PNTASI_AOP_T8152_STATE State)
     PWDFDEVICE_INIT ctlInit;
     WDF_OBJECT_ATTRIBUTES attrs;
     WDF_IO_QUEUE_CONFIG qCfg;
+    WDF_FILEOBJECT_CONFIG fileCfg;
+    PNTASI_AOP_BROKER_CTX ctx;
     WDFDEVICE ctlDev = NULL;
     NTSTATUS st;
 
@@ -152,6 +207,9 @@ static VOID T8152CreateBrokerControlDevice(PNTASI_AOP_T8152_STATE State)
         WdfDeviceInitFree(ctlInit);
         return;
     }
+    WDF_FILEOBJECT_CONFIG_INIT(&fileCfg, T8152BrokerEvtFileCreate, T8152BrokerEvtFileClose,
+                               WDF_NO_EVENT_CALLBACK);
+    WdfDeviceInitSetFileObjectConfig(ctlInit, &fileCfg, WDF_NO_OBJECT_ATTRIBUTES);
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attrs, NTASI_AOP_BROKER_CTX);
     st = WdfDeviceCreate(&ctlInit, &attrs, &ctlDev);
@@ -169,8 +227,11 @@ static VOID T8152CreateBrokerControlDevice(PNTASI_AOP_T8152_STATE State)
         return;
     }
 
-    ExInitializeRundownProtection(&T8152BrokerGetContext(ctlDev)->Rundown);
-    T8152BrokerGetContext(ctlDev)->State = State;
+    ctx = T8152BrokerGetContext(ctlDev);
+    ExInitializeRundownProtection(&ctx->Rundown);
+    ctx->Handles = 1;
+    KeInitializeEvent(&ctx->Closed, NotificationEvent, FALSE);
+    ctx->State = State;
     WdfControlFinishInitializing(ctlDev);
     State->BrokerDevice = ctlDev;
 }
@@ -4785,23 +4846,332 @@ static BOOLEAN T8152SpeakerFaultLatched(PNTASI_AOP_T8152_STATE st)
     return latched;
 }
 
+/* ======================================================================== */
+/*  Driver update: the next driver goes on with this AOP                    */
+/*  (AppleAopHandoverCore.h H1-H16)                                         */
+/* ======================================================================== */
+
+BOOLEAN AppleAopT8152MayGo(PNTASI_AOP_T8152_STATE State)
+{
+    /* H3: an AOP that lost its power in a SoC sleep needs the loader. */
+    return !State->AopBooted || (State->Prof.SleepInS2idle && !State->Sleep.lost);
+}
+
+/* H6: Parameters\Handover, volatile: it is gone after a boot and stays over a hibernation. */
+static WDFKEY T8152HandoverKey(VOID)
+{
+    DECLARE_CONST_UNICODE_STRING(name, L"Handover");
+    WDFKEY params = NULL;
+    WDFKEY key = NULL;
+
+    if (!NT_SUCCESS(WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_READ | KEY_WRITE,
+                                                       WDF_NO_OBJECT_ATTRIBUTES, &params)))
+        return NULL;
+    if (!NT_SUCCESS(WdfRegistryCreateKey(params, &name, KEY_READ | KEY_WRITE,
+                                         REG_OPTION_VOLATILE, NULL, WDF_NO_OBJECT_ATTRIBUTES,
+                                         &key)))
+        key = NULL;
+    WdfRegistryClose(params);
+    return key;
+}
+
+/* The fixed order of the record's devices. */
+static VOID T8152HandoverDevices(PNTASI_AOP_T8152_STATE State,
+                                 PNTASI_T8152_AOP_SERVICE Svc[NTASI_AOP_HANDOVER_DEVICES])
+{
+    Svc[0] = &State->SvcHpai;
+    Svc[1] = &State->SvcSpkr;
+    Svc[2] = &State->SvcCout;
+    Svc[3] = &State->SvcCin;
+}
+
+C_ASSERT(NTASI_AOP_HANDOVER_SLOTS == NTASI_T8152_AFK_SLOT_COUNT);
+C_ASSERT(NTASI_AOP_HANDOVER_SERVICES == NTASI_AOP_BROKER_MAX_SERVICES);
+C_ASSERT(NTASI_AOP_HANDOVER_NAME_BYTES ==
+         sizeof(((PNTASI_AOP_SENSOR_SVC_ENTRY)0)->Name));
+
+static VOID T8152HandoverRingSave(struct ntasi_aop_handover_ring *To, BOOLEAN Have,
+                                  const struct ntasi_aop_afk_ring *From)
+{
+    if (!Have)
+        return;
+    To->offset = From->offset;
+    To->block_size = From->block_size;
+    To->buf_size = From->buf_size;
+}
+
+static bool T8152HandoverRingLoad(struct ntasi_aop_afk_ring *To,
+                                  const struct ntasi_aop_handover_ring *From)
+{
+    To->offset = From->offset;
+    To->block_size = From->block_size;
+    To->buf_size = From->buf_size;
+    return From->buf_size != 0u;
+}
+
+/* The session of an AOP that was just paused. R is zeroed; caller holds CtrlLock. */
+static VOID T8152HandoverFill(PNTASI_AOP_T8152_STATE State, struct ntasi_aop_handover_record *R)
+{
+    PNTASI_T8152_AOP_SERVICE svc[NTASI_AOP_HANDOVER_DEVICES];
+    ULONG i;
+
+    R->arena_phys = State->MappedPhys[NTASI_T8152_RES_ARENA];
+    R->arena_size = State->MappedLength[NTASI_T8152_RES_ARENA];
+    R->dva_sid0 = State->Handoff.dva_sid0_base;
+    R->dva_sid1 = State->Handoff.dva_sid1_base;
+    R->setup_cursor = State->SetupAlloc.cursor;
+    R->rtkit_cursor = State->RtkitAlloc.cursor;
+    R->stopped = State->Sleep.stopped;
+    R->i2c_ctl[0] = State->I2cCtlKept[0];
+    R->i2c_ctl[1] = State->I2cCtlKept[1];
+    R->rtkit_version = State->RtkitVersion;
+    R->system_ep_mask = State->SystemEpMask;
+    R->app_ep_mask = State->AppEpMask;
+    R->setup_ep_mask = State->SetupEpMask;
+    R->setup_ap_state = State->SetupApState;
+    R->setup_done = State->SetupDone ? 1u : 0u;
+    R->audio_ep = State->AudioEp;
+    R->audio_channel = State->AudioChannel;
+    R->audio_seq = State->AfkEp.seq;
+    R->epic_sub_version = State->EpicSubVersion;
+
+    for (i = 0u; i < NTASI_AOP_HANDOVER_SLOTS; i++) {
+        const NTASI_T8152_AFK_SLOT *slot = &State->AfkSlots[i];
+        struct ntasi_aop_handover_slot *s = &R->slots[i];
+
+        s->started = slot->Started ? 1u : 0u;
+        s->state = (uint32_t)slot->Ep.state;
+        s->seq = slot->Ep.seq;
+        if (slot->SharedVa == NULL)
+            continue;
+        s->arena_offset = (uint32_t)(slot->SharedVa - State->ArenaVa);
+        s->length = slot->SharedLen;
+        T8152HandoverRingSave(&s->rx, slot->Ep.have_rx, &slot->Ep.rx);
+        T8152HandoverRingSave(&s->tx, slot->Ep.have_tx, &slot->Ep.tx);
+    }
+
+    T8152HandoverDevices(State, svc);
+    for (i = 0u; i < NTASI_AOP_HANDOVER_DEVICES; i++) {
+        R->devices[i].held_state = svc[i]->HeldState;
+        R->devices[i].pwrd_param = svc[i]->PwrdParam;
+        R->devices[i].sequence = svc[i]->Sequence;
+        R->devices[i].attached = svc[i]->Attached ? 1u : 0u;
+        R->devices[i].mute_supported = svc[i]->OutputMuteSupported ? 1u : 0u;
+    }
+
+    R->service_count = State->BrokerServiceCount;
+    for (i = 0u; i < State->BrokerServiceCount; i++) {
+        R->services[i].ep = State->BrokerServices[i].Ep;
+        R->services[i].chan = State->BrokerServices[i].Chan;
+        RtlCopyMemory(R->services[i].name, State->BrokerServices[i].Name,
+                      sizeof(R->services[i].name));
+    }
+}
+
 /*
- * Start the halted AOP, attach its audio services and bring up the jack codec
- * and the amplifiers. Only a firmware start failure is returned: a missing
- * subsystem leaves its own ready flag clear.
+ * H1, H4, H11, H14: the end of a release that found the AOP started. The streams, the timers and
+ * the amps are down. Without a record the next start asks for a restart.
+ */
+static VOID T8152HandoverSave(PNTASI_AOP_T8152_STATE State)
+{
+    DECLARE_CONST_UNICODE_STRING(recordName, L"Record");
+    DECLARE_CONST_UNICODE_STRING(faultName, L"SpeakerFault");
+    DECLARE_CONST_UNICODE_STRING(pauseName, L"Pause");
+    struct ntasi_aop_handover_record *r;
+    struct ntasi_aop_sleep_inputs in;
+    ULONG pause = (ULONG)NTASI_AOP_SLEEP_NOTHING;
+    WDFKEY key;
+
+    if (!State->AopBooted)
+        return;
+    key = T8152HandoverKey();
+    if (key == NULL)
+        return;
+    if (T8152SpeakerFaultLatched(State))
+        (VOID)WdfRegistryAssignULong(key, &faultName, 1u);
+    (VOID)WdfRegistryRemoveValue(key, &recordName); /* H6: never one of an earlier session */
+
+    r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
+                                                            NTASI_T8152_POOL_TAG);
+    if (r != NULL && State->Prof.SleepInS2idle) {
+        WdfWaitLockAcquire(State->CtrlLock, NULL);
+        T8152SleepInputs(State, &in);
+        if (in.booted && in.streams_idle && in.amps_idle)
+            pause = (ULONG)ntasi_aop_sleep_enter(&State->Sleep, T8152SleepStartedMask(State),
+                                                 &kT8152SleepOps, State);
+        if (pause == (ULONG)NTASI_AOP_SLEEP_OK)
+            T8152HandoverFill(State, r);
+        WdfWaitLockRelease(State->CtrlLock);
+
+        if (pause == (ULONG)NTASI_AOP_SLEEP_OK) {
+            ntasi_aop_handover_seal(r);
+            (VOID)WdfRegistryAssignValue(key, &recordName, REG_BINARY,
+                                         (ULONG)sizeof(*r), r);
+        }
+        (VOID)WdfRegistryAssignULong(key, &pauseName, pause);
+    }
+    if (r != NULL)
+        ExFreePoolWithTag(r, NTASI_T8152_POOL_TAG);
+    WdfRegistryClose(key);
+}
+
+/* H8 has passed: the state as the last driver left it, then the wake and one question (H13). */
+static BOOLEAN T8152HandoverLoad(PNTASI_AOP_T8152_STATE State,
+                                 const struct ntasi_aop_handover_record *R)
+{
+    PNTASI_T8152_AOP_SERVICE svc[NTASI_AOP_HANDOVER_DEVICES];
+    const NTASI_T8152_AFK_SLOT *audio;
+    ULONG value = 0u;
+    NTSTATUS status;
+    ULONG i;
+
+    State->SetupAlloc.cursor = R->setup_cursor;
+    State->RtkitAlloc.cursor = R->rtkit_cursor;
+    State->I2cCtlKept[0] = R->i2c_ctl[0];
+    State->I2cCtlKept[1] = R->i2c_ctl[1];
+    State->RtkitVersion = R->rtkit_version;
+    State->SystemEpMask = R->system_ep_mask;
+    State->AppEpMask = R->app_ep_mask;
+    State->SetupEpMask = R->setup_ep_mask;
+    State->SetupApState = R->setup_ap_state;
+    State->SetupDone = R->setup_done != 0u;
+
+    for (i = 0u; i < NTASI_AOP_HANDOVER_SLOTS; i++) {
+        const struct ntasi_aop_handover_slot *s = &R->slots[i];
+        PNTASI_T8152_AFK_SLOT slot = &State->AfkSlots[i];
+
+        ntasi_aop_afk_endpoint_init(&slot->Ep, (UCHAR)(0x20u + i));
+        slot->Ep.state = (enum ntasi_aop_afk_ep_state)s->state;
+        slot->Ep.seq = (uint16_t)s->seq;
+        slot->Ep.have_rx = T8152HandoverRingLoad(&slot->Ep.rx, &s->rx);
+        slot->Ep.have_tx = T8152HandoverRingLoad(&slot->Ep.tx, &s->tx);
+        slot->Started = s->started != 0u;
+        if (s->length == 0u)
+            continue;
+        slot->SharedVa = State->ArenaVa + s->arena_offset;
+        slot->SharedDva = R->dva_sid0 + s->arena_offset;
+        slot->SharedLen = s->length;
+    }
+
+    ntasi_aop_call_table_init(&State->Calls);
+    audio = &State->AfkSlots[R->audio_ep - 0x20u];
+    State->AudioEp = (UCHAR)R->audio_ep;
+    State->AudioChannel = R->audio_channel;
+    State->EpicSubVersion = (UCHAR)R->epic_sub_version;
+    State->AfkEp = audio->Ep;
+    State->AfkEp.seq = (uint16_t)R->audio_seq;
+    State->AfkSharedVa = audio->SharedVa;
+    State->AfkSharedDva = audio->SharedDva;
+    State->AfkSharedLen = audio->SharedLen;
+    State->AudioServiceFound = TRUE;
+
+    T8152HandoverDevices(State, svc);
+    for (i = 0u; i < NTASI_AOP_HANDOVER_DEVICES; i++) {
+        svc[i]->HeldState = R->devices[i].held_state;
+        svc[i]->PwrdParam = R->devices[i].pwrd_param;
+        svc[i]->Sequence = R->devices[i].sequence;
+        svc[i]->Attached = R->devices[i].attached != 0u;
+        svc[i]->OutputMuteSupported = R->devices[i].mute_supported != 0u;
+    }
+
+    State->BrokerServiceCount = R->service_count;
+    for (i = 0u; i < R->service_count; i++) {
+        State->BrokerServices[i].Ep = (UCHAR)R->services[i].ep;
+        State->BrokerServices[i].Chan = R->services[i].chan;
+        RtlCopyMemory(State->BrokerServices[i].Name, R->services[i].name,
+                      sizeof(State->BrokerServices[i].Name));
+    }
+
+    g_T8152AopStartedOnce = TRUE;
+    State->Sleep.stopped = R->stopped;
+    State->Sleep.ap_idle = true;
+    State->Sleep.asleep = true;
+    (VOID)ntasi_aop_sleep_wake(&State->Sleep, true, &kT8152SleepOps, State);
+
+    /* Any answer will do, a refusal too: STATUS_IO_DEVICE_ERROR. */
+    status = T8152AopGetPropU32(State, State->SvcHpai.DevId, NTASI_AOP_PROP_POWER_STATE, &value);
+    State->AopBooted = NT_SUCCESS(status) || status == STATUS_IO_DEVICE_ERROR;
+    return State->AopBooted;
+}
+
+/* H3, H5-H13: what the start finds. Before anything else touches the AOP; PASSIVE_LEVEL. */
+static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE State)
+{
+    DECLARE_CONST_UNICODE_STRING(recordName, L"Record");
+    DECLARE_CONST_UNICODE_STRING(faultName, L"SpeakerFault");
+    DECLARE_CONST_UNICODE_STRING(resultName, L"Result");
+    DECLARE_CONST_UNICODE_STRING(wakeName, L"WakeFailures");
+    enum ntasi_aop_handover_result result;
+    struct ntasi_aop_handover_place place;
+    struct ntasi_aop_handover_record *r;
+    WDFKEY key = T8152HandoverKey();
+    BOOLEAN have = FALSE;
+    bool run;
+    ULONG fault = 0u;
+    ULONG length = 0u;
+    ULONG type = 0u;
+
+    r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
+                                                            NTASI_T8152_POOL_TAG);
+    if (key != NULL && r != NULL) {
+        NTSTATUS status = WdfRegistryQueryValue(key, &recordName, (ULONG)sizeof(*r), r,
+                                                &length, &type);
+
+        have = NT_SUCCESS(status) || status == STATUS_BUFFER_OVERFLOW;
+        if (type != REG_BINARY)
+            length = 0u; /* H7 */
+    }
+
+    place.arena_phys = State->MappedPhys[NTASI_T8152_RES_ARENA];
+    place.arena_size = State->MappedLength[NTASI_T8152_RES_ARENA];
+    place.dva_sid0 = State->Handoff.dva_sid0_base;
+    place.dva_sid1 = State->Handoff.dva_sid1_base;
+    place.setup_capacity = NTASI_T8152_ARENA_SETUP_SIZE;
+    place.rtkit_offset = NTASI_T8152_ARENA_RTKIT_OFF;
+    place.rtkit_capacity = NTASI_T8152_ARENA_RTKIT_SIZE;
+    run = (T8152Read32(State->Mapped[NTASI_T8152_RES_ASC], NTASI_AOP_CPU_CONTROL) &
+           NTASI_AOP_CPU_RUN) != 0u;
+    result = ntasi_aop_handover_plan(run, have ? r : NULL, length, &place);
+
+    /* H6: before the wake. */
+    if (have && (result == NTASI_AOP_HANDOVER_TAKE || result == NTASI_AOP_HANDOVER_BOOT) &&
+        !NT_SUCCESS(WdfRegistryRemoveValue(key, &recordName)) &&
+        result == NTASI_AOP_HANDOVER_TAKE)
+        result = NTASI_AOP_HANDOVER_KEPT;
+
+    if (key != NULL && NT_SUCCESS(WdfRegistryQueryULong(key, &faultName, &fault)) &&
+        fault != 0u) {
+        WdfSpinLockAcquire(State->DmaLock);
+        ntasi_sgv2_on_hard_fault(&State->Sgv2); /* H11 */
+        WdfSpinLockRelease(State->DmaLock);
+    }
+
+    if (result == NTASI_AOP_HANDOVER_TAKE && !T8152HandoverLoad(State, r))
+        result = NTASI_AOP_HANDOVER_SILENT;
+
+    if (key != NULL) {
+        (VOID)WdfRegistryAssignULong(key, &resultName, (ULONG)result);
+        (VOID)WdfRegistryAssignULong(key, &wakeName, State->Sleep.wake_failures);
+        WdfRegistryClose(key);
+    }
+    if (r != NULL)
+        ExFreePoolWithTag(r, NTASI_T8152_POOL_TAG);
+    T8152_LOG(result <= NTASI_AOP_HANDOVER_TAKE ? DPFLTR_INFO_LEVEL : DPFLTR_ERROR_LEVEL,
+              "AOP handover: result %u, %u wake failures", (ULONG)result,
+              State->Sleep.wake_failures);
+    return result;
+}
+
+/*
+ * Start the halted AOP, or go on with the one the last driver paused, attach its
+ * audio services and bring up the jack codec and the amplifiers. Only a firmware
+ * start failure is returned: a missing subsystem leaves its own ready flag clear.
  */
 static NTSTATUS T8152StartFirmware(PNTASI_AOP_T8152_STATE st, BOOLEAN FirstStart)
 {
+    enum ntasi_aop_handover_result found = NTASI_AOP_HANDOVER_BOOT;
     NTSTATUS status;
 
-    /* Boot AOP (Stage 1 + Stage 2 + Stage 3 AFK EP 0x22). */
-    st->Stage = 3u;
-    status = (st->Prof.Board == NtasiAopBoardJ813) ? T8142BootAop(st) : T8152BootAop(st);
-    if (!NT_SUCCESS(status))
-        return status;
-
-    /* Attach AOP audio services. */
-    st->Stage = 4u;
     st->SvcHpai.DevId = NTASI_AOP_DEV_HPAI;
     st->SvcHpai.HeldState = NTASI_AOP_POWER_STATE_PW0;
     st->SvcHpai.PwrdParam = 0u;
@@ -4826,6 +5196,20 @@ static NTSTATUS T8152StartFirmware(PNTASI_AOP_T8152_STATE st, BOOLEAN FirstStart
     st->SvcCin.IsOutput = FALSE;
     st->SvcCin.OutputMuteSupported = FALSE;
 
+    /* Boot AOP (Stage 1 + Stage 2 + Stage 3 AFK EP 0x22). */
+    st->Stage = 3u;
+    if (FirstStart && st->Prof.SleepInS2idle)
+        found = T8152HandoverTake(st);
+    if (found == NTASI_AOP_HANDOVER_BOOT) {
+        status = (st->Prof.Board == NtasiAopBoardJ813) ? T8142BootAop(st) : T8152BootAop(st);
+        if (!NT_SUCCESS(status))
+            return status;
+    } else if (found != NTASI_AOP_HANDOVER_TAKE) {
+        return STATUS_PNP_REBOOT_REQUIRED;
+    }
+
+    /* Attach AOP audio services (those that are not attached yet). */
+    st->Stage = 4u;
     if ((st->Handoff.flags & J804_AUDIO_FLAG_MIC_READY) != 0u)
         (VOID)T8152AopAttach(st, &st->SvcHpai);
     if ((st->Handoff.flags & J804_AUDIO_FLAG_JACK_READY) != 0u) {
@@ -4845,10 +5229,10 @@ static NTSTATUS T8152StartFirmware(PNTASI_AOP_T8152_STATE st, BOOLEAN FirstStart
     if (FirstStart)
         T8152ReadAdtIdentity(st);
     if ((st->Handoff.flags & J804_AUDIO_FLAG_SPKR_READY) != 0u) {
-        /* A speaker fault stays latched until the next real boot: hibernation
-         * must not be a way to clear it. */
-        if (!FirstStart && T8152SpeakerFaultLatched(st))
-            T8152_LOG(DPFLTR_ERROR_LEVEL, "speaker fault latched before power loss; amps stay off");
+        /* A speaker fault stays latched until the next real boot: neither hibernation
+         * nor a new driver (H11) must be a way to clear it. */
+        if (T8152SpeakerFaultLatched(st))
+            T8152_LOG(DPFLTR_ERROR_LEVEL, "speaker fault latched earlier; amps stay off");
         else
             (VOID)T8152AmpsInit(st);
     }
@@ -5121,6 +5505,8 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
     if (!NT_SUCCESS(status)) {
         st->LastError = (LONG)status;
         T8152PublishStatusRegistry(st, TRUE);
+        if (status == STATUS_PNP_REBOOT_REQUIRED) /* H5: Windows and the installer say so */
+            return status;
         /* Stay loaded (return STATUS_SUCCESS) so KMDF does not retry PrepareHardware
          * and overwrite Try #1's diagnostic telemetry, and IOCTL stays reachable. */
         return STATUS_SUCCESS;
@@ -5359,15 +5745,7 @@ VOID AppleAopT8152ReleaseHardware(PNTASI_AOP_ADAPTER Adapter)
     /* S10: the sleep sources go and an AOP asleep is woken before anything below sends. */
     T8152SleepClose(st);
 
-    if (st->BrokerDevice != NULL) {
-        PNTASI_AOP_BROKER_CTX broker = T8152BrokerGetContext(st->BrokerDevice);
-
-        ExWaitForRundownProtectionRelease(&broker->Rundown);
-        ExRundownCompleted(&broker->Rundown);
-        broker->State = NULL;
-        WdfObjectDelete(st->BrokerDevice);
-        st->BrokerDevice = NULL;
-    }
+    T8152DeleteBrokerControlDevice(st);
     T8152StopTimers(st);
     T8152D0ExitState(st);
 
@@ -5377,6 +5755,7 @@ VOID AppleAopT8152ReleaseHardware(PNTASI_AOP_ADAPTER Adapter)
         (VOID)T8152GpioSetOutput(st, st->Prof.GpioAmpSdz, FALSE);
         st->AmpsSdzHigh = FALSE;
     }
+    T8152HandoverSave(st);
 
     if (st->SenseStaging != NULL) {
         ExFreePoolWithTag(st->SenseStaging, NTASI_T8152_POOL_TAG);
