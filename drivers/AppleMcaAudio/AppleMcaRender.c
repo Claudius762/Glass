@@ -191,11 +191,15 @@ NTSTATUS AppleMcaRenderStart(PNTASI_MCA_ADAPTER Adapter, ULONG SampleRate)
     ren->StereoBuffer = ren->MixBuffer + (SIZE_T)NTASI_MCA_RENDER_PERIOD_FRAMES *
                                              desc->channels;
     {
-        const char *board = Adapter->BoardValid
-                                ? Adapter->Board
-                                : (Adapter->IsT6030 ? "j514s"
-                                                    : (Adapter->IsT6031 ? "j516c" : NULL));
+        /* Only select a board-calibrated profile when ADT identity is valid;
+         * T6030/T6031 ship in both 14" and 16" chassis, so an unvalidated SoC
+         * must fail safe to the generic 2-way LR4 crossover. */
+        const char *board = Adapter->BoardValid ? Adapter->Board : NULL;
+
         ntasi_mca_dsp_init(&ren->SpeakerDsp, ntasi_mca_dsp_profile_for_board(board));
+        (VOID)ntasi_mca_dsp_configure_slots(&ren->SpeakerDsp,
+                                            AppleMcaTas2764Amps(Adapter),
+                                            AppleMcaTas2764AmpCount(Adapter));
     }
 
     status = AppleMcaDmaConfigureRender(Adapter, ren, auth);

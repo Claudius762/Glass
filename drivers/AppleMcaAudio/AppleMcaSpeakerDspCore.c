@@ -555,16 +555,18 @@ enum ntasi_mca_dsp_profile ntasi_mca_dsp_profile_for_board(const char *board)
         return NTASI_MCA_DSP_PROFILE_GENERIC_LR4;
     }
 
-    /* 14" MacBook Pro family (M1 Pro/Max, M2 Pro/Max, M3/Pro/Max, M4/Pro/Max). */
+    /* 14" MacBook Pro family (M1 Pro/Max, M2 Pro/Max, M3/Pro/Max).
+     * M4 MBPs (j604/j614) have uncalibrated enclosures and swapped Woofer-2/
+     * Tweeter TDM slots and intentionally fall back to GENERIC_LR4. */
     if (dsp_board_prefix(board, "j314") || dsp_board_prefix(board, "j414") ||
-        dsp_board_prefix(board, "j504") || dsp_board_prefix(board, "j514") ||
-        dsp_board_prefix(board, "j604") || dsp_board_prefix(board, "j614")) {
+        dsp_board_prefix(board, "j504") || dsp_board_prefix(board, "j514")) {
         return NTASI_MCA_DSP_PROFILE_J314;
     }
 
-    /* 16" MacBook Pro family (M1 Pro/Max, M2 Pro/Max, M3 Pro/Max, M4 Pro/Max). */
+    /* 16" MacBook Pro family (M1 Pro/Max, M2 Pro/Max, M3 Pro/Max).
+     * M4 MBPs (j616) intentionally fall back to GENERIC_LR4. */
     if (dsp_board_prefix(board, "j316") || dsp_board_prefix(board, "j416") ||
-        dsp_board_prefix(board, "j516") || dsp_board_prefix(board, "j616")) {
+        dsp_board_prefix(board, "j516")) {
         return NTASI_MCA_DSP_PROFILE_J316;
     }
 
@@ -644,7 +646,54 @@ void ntasi_mca_dsp_init(struct ntasi_mca_dsp_state *st,
         st->profile = NTASI_MCA_DSP_PROFILE_GENERIC_LR4;
         break;
     }
+    /* Default M1-M3 / 15" MBA 6-amp TDM slot layout: LW1, RW1, LT, RT, LW2, RW2. */
+    st->slot_role[NTASI_SPKSAFE_LEFT_WOOFER_1]  = (uint8_t)NTASI_MCA_DSP_SLOT_LEFT_WOOFER;
+    st->slot_role[NTASI_SPKSAFE_RIGHT_WOOFER_1] = (uint8_t)NTASI_MCA_DSP_SLOT_RIGHT_WOOFER;
+    st->slot_role[NTASI_SPKSAFE_LEFT_TWEETER]   = (uint8_t)NTASI_MCA_DSP_SLOT_LEFT_TWEETER;
+    st->slot_role[NTASI_SPKSAFE_RIGHT_TWEETER]  = (uint8_t)NTASI_MCA_DSP_SLOT_RIGHT_TWEETER;
+    st->slot_role[NTASI_SPKSAFE_LEFT_WOOFER_2]  = (uint8_t)NTASI_MCA_DSP_SLOT_LEFT_WOOFER;
+    st->slot_role[NTASI_SPKSAFE_RIGHT_WOOFER_2] = (uint8_t)NTASI_MCA_DSP_SLOT_RIGHT_WOOFER;
     ntasi_mca_dsp_reset(st);
+}
+
+bool ntasi_mca_dsp_configure_slots(struct ntasi_mca_dsp_state *st,
+                                   const struct ntasi_tas2764_amp_desc *amps,
+                                   size_t amp_count)
+{
+    uint8_t roles[NTASI_SPKSAFE_SPEAKER_COUNT];
+    uint32_t seen_mask = 0u;
+    size_t i;
+
+    if (st == NULL || amps == NULL || amp_count != NTASI_SPKSAFE_SPEAKER_COUNT) {
+        return false;
+    }
+    for (i = 0; i < amp_count; i++) {
+        uint8_t slot = amps[i].tdm_slot;
+        bool is_right;
+        bool is_tweeter;
+
+        if (slot >= NTASI_SPKSAFE_SPEAKER_COUNT) {
+            return false;
+        }
+        if ((seen_mask & (1u << slot)) != 0u) {
+            return false;
+        }
+        seen_mask |= (1u << slot);
+        is_right = ((slot & 1u) != 0u);
+        is_tweeter = (amps[i].kind == NTASI_TAS2764_TWEETER);
+        roles[slot] = (uint8_t)(is_tweeter
+                                    ? (is_right ? NTASI_MCA_DSP_SLOT_RIGHT_TWEETER
+                                                : NTASI_MCA_DSP_SLOT_LEFT_TWEETER)
+                                    : (is_right ? NTASI_MCA_DSP_SLOT_RIGHT_WOOFER
+                                                : NTASI_MCA_DSP_SLOT_LEFT_WOOFER));
+    }
+    if (seen_mask != 0x3Fu) {
+        return false;
+    }
+    for (i = 0; i < NTASI_SPKSAFE_SPEAKER_COUNT; i++) {
+        st->slot_role[i] = roles[i];
+    }
+    return true;
 }
 
 /* ---- main 6-amp stereo render processor ------------------------------- */
@@ -753,13 +802,20 @@ int ntasi_mca_dsp_process_6amp(struct ntasi_mca_dsp_state *st,
         tl32 = dsp_q26_to_s32(tl);
         tr32 = dsp_q26_to_s32(tr);
 
-        /* Slot order pinned by live ADT: LW1, RW1, LT, RT, LW2, RW2. */
-        out[base + NTASI_SPKSAFE_LEFT_WOOFER_1]  = wl32;
-        out[base + NTASI_SPKSAFE_RIGHT_WOOFER_1] = wr32;
-        out[base + NTASI_SPKSAFE_LEFT_TWEETER]   = tl32;
-        out[base + NTASI_SPKSAFE_RIGHT_TWEETER]  = tr32;
-        out[base + NTASI_SPKSAFE_LEFT_WOOFER_2]  = wl32;
-        out[base + NTASI_SPKSAFE_RIGHT_WOOFER_2] = wr32;
+        {
+            int32_t ways[4];
+            size_t slot;
+
+            ways[NTASI_MCA_DSP_SLOT_LEFT_WOOFER]  = wl32;
+            ways[NTASI_MCA_DSP_SLOT_RIGHT_WOOFER] = wr32;
+            ways[NTASI_MCA_DSP_SLOT_LEFT_TWEETER] = tl32;
+            ways[NTASI_MCA_DSP_SLOT_RIGHT_TWEETER] = tr32;
+
+            for (slot = 0; slot < NTASI_SPKSAFE_SPEAKER_COUNT; slot++) {
+                uint8_t role = st->slot_role[slot];
+                out[base + slot] = (role < 4u) ? ways[role] : 0;
+            }
+        }
     }
     return NTASI_MCA_RENDER_OK;
 }

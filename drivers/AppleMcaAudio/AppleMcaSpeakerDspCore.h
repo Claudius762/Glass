@@ -35,14 +35,23 @@
 #include <stdint.h>
 
 #include "AppleMcaRenderCore.h"
+#include "AppleTas2764Core.h"
 
 #define NTASI_MCA_DSP_MAX_WOOFER_STAGES  12u
 #define NTASI_MCA_DSP_MAX_TWEETER_STAGES 10u
 
+/* Per-slot output routing role inside a 6-channel TDM frame. */
+enum ntasi_mca_dsp_slot_role {
+    NTASI_MCA_DSP_SLOT_LEFT_WOOFER = 0,
+    NTASI_MCA_DSP_SLOT_RIGHT_WOOFER = 1,
+    NTASI_MCA_DSP_SLOT_LEFT_TWEETER = 2,
+    NTASI_MCA_DSP_SLOT_RIGHT_TWEETER = 3,
+};
+
 enum ntasi_mca_dsp_profile {
     NTASI_MCA_DSP_PROFILE_GENERIC_LR4 = 0,
-    NTASI_MCA_DSP_PROFILE_J314 = 1, /* 14" MBP: J314, J414, J504, J514, J614 */
-    NTASI_MCA_DSP_PROFILE_J316 = 2, /* 16" MBP: J316, J416, J516, J616 */
+    NTASI_MCA_DSP_PROFILE_J314 = 1, /* 14" MBP: J314, J414, J504, J514 */
+    NTASI_MCA_DSP_PROFILE_J316 = 2, /* 16" MBP: J316, J416, J516 */
     NTASI_MCA_DSP_PROFILE_J415 = 3, /* 15" MBA: J415, J615, J715 */
 };
 
@@ -72,6 +81,8 @@ struct ntasi_mca_dsp_channel {
 
 struct ntasi_mca_dsp_state {
     enum ntasi_mca_dsp_profile profile;
+    /* TDM slot -> output way mapping (derived from ntasi_tas2764_amp_desc). */
+    uint8_t slot_role[NTASI_SPKSAFE_SPEAKER_COUNT];
     struct ntasi_mca_dsp_channel ch[2]; /* 0 = left, 1 = right */
     /* Stereo-linked dynamics envelopes (Q37.26 linear amplitude) */
     int64_t env_woofer_bp;
@@ -82,18 +93,30 @@ struct ntasi_mca_dsp_state {
 /*
  * Map a canonical lowercase ADT board codename (e.g. "j514s", "j414c",
  * "j516c", "j615") to its calibrated 6-speaker DSP profile.  Returns
- * NTASI_MCA_DSP_PROFILE_GENERIC_LR4 for NULL or unrecognised boards.
+ * NTASI_MCA_DSP_PROFILE_GENERIC_LR4 for NULL or unrecognised/uncalibrated
+ * boards (including M4 MacBook Pros j604/j614/j616).
  */
 enum ntasi_mca_dsp_profile ntasi_mca_dsp_profile_for_board(const char *board);
 
 /* Human-readable profile name for telemetry/diagnostics. */
 const char *ntasi_mca_dsp_profile_name(enum ntasi_mca_dsp_profile profile);
 
-/* Select profile and zero all filter/envelope state. */
+/* Select profile, set default M1-M3 6-amp slot map, and zero all state. */
 void ntasi_mca_dsp_init(struct ntasi_mca_dsp_state *st,
                         enum ntasi_mca_dsp_profile profile);
 
-/* Zero all filter/envelope state while preserving the active profile. */
+/*
+ * Configure the 6-channel TDM slot -> way (LW/RW/LT/RT) routing directly from
+ * a board's authoritative TAS2764 amp table (e.g. {LW1,RW1,LT,RT,LW2,RW2} on
+ * M1-M3 / 15" MBA, or {LW1,RW1,LW2,RW2,LT,RT} on M4 j604/j614/j616).
+ * Validates that every TDM slot 0..5 is mapped exactly once; returns false
+ * (leaving the prior valid map untouched) if the table is incomplete/invalid.
+ */
+bool ntasi_mca_dsp_configure_slots(struct ntasi_mca_dsp_state *st,
+                                   const struct ntasi_tas2764_amp_desc *amps,
+                                   size_t amp_count);
+
+/* Zero all filter/envelope state while preserving active profile & slot map. */
 void ntasi_mca_dsp_reset(struct ntasi_mca_dsp_state *st);
 
 /*

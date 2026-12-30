@@ -88,7 +88,9 @@ build_and_run_multi "$compiler" mcarender \
     AppleMcaRenderCore.c AppleMcaCaptureCore.c AppleMcaCore.c AppleAdmacCore.c \
     AppleTas2764Core.c AppleSpeakerSafetyCore.c \
     tests/AppleMcaRenderCoreTests.c -- -lm
-build_and_run "$compiler" mcadsp AppleMcaSpeakerDspCore.c AppleMcaSpeakerDspCoreTests.c -lm
+build_and_run_multi "$compiler" mcadsp \
+    AppleMcaSpeakerDspCore.c AppleTas2764Core.c \
+    tests/AppleMcaSpeakerDspCoreTests.c -- -lm
 
 if command -v clang >/dev/null 2>&1; then
     # -fno-sanitize-recover=undefined, and it is not decoration: without it
@@ -116,7 +118,9 @@ if command -v clang >/dev/null 2>&1; then
         AppleMcaRenderCore.c AppleMcaCaptureCore.c AppleMcaCore.c \
         AppleAdmacCore.c AppleTas2764Core.c AppleSpeakerSafetyCore.c \
         tests/AppleMcaRenderCoreTests.c -- $san -lm
-    build_and_run clang mcadsp-sanitize AppleMcaSpeakerDspCore.c AppleMcaSpeakerDspCoreTests.c $san -lm
+    build_and_run_multi clang mcadsp-sanitize \
+        AppleMcaSpeakerDspCore.c AppleTas2764Core.c \
+        tests/AppleMcaSpeakerDspCoreTests.c -- $san -lm
 fi
 
 # --- live-ADT topology contract -------------------------------------------

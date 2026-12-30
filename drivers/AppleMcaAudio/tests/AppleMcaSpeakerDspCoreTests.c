@@ -41,8 +41,6 @@ static void test_profile_dispatch(void)
           "j514s selects 14-inch MBP profile");
     CHECK(ntasi_mca_dsp_profile_for_board("J514S") == NTASI_MCA_DSP_PROFILE_J314,
           "board matching is case-insensitive");
-    CHECK(ntasi_mca_dsp_profile_for_board("j614s") == NTASI_MCA_DSP_PROFILE_J314,
-          "j614s selects 14-inch MBP profile");
 
     CHECK(ntasi_mca_dsp_profile_for_board("j316s") == NTASI_MCA_DSP_PROFILE_J316,
           "j316s selects 16-inch MBP profile");
@@ -50,8 +48,15 @@ static void test_profile_dispatch(void)
           "j416c selects 16-inch MBP profile");
     CHECK(ntasi_mca_dsp_profile_for_board("j516c") == NTASI_MCA_DSP_PROFILE_J316,
           "j516c selects 16-inch MBP profile");
-    CHECK(ntasi_mca_dsp_profile_for_board("j616s") == NTASI_MCA_DSP_PROFILE_J316,
-          "j616s selects 16-inch MBP profile");
+
+    /* M4 MacBook Pros (j604/j614/j616) have swapped Woofer-2/Tweeter slots and
+     * uncalibrated enclosures; they must fall back safely to GENERIC_LR4. */
+    CHECK(ntasi_mca_dsp_profile_for_board("j604") == NTASI_MCA_DSP_PROFILE_GENERIC_LR4,
+          "j604 must fall back to generic LR4");
+    CHECK(ntasi_mca_dsp_profile_for_board("j614s") == NTASI_MCA_DSP_PROFILE_GENERIC_LR4,
+          "j614s must fall back to generic LR4");
+    CHECK(ntasi_mca_dsp_profile_for_board("j616s") == NTASI_MCA_DSP_PROFILE_GENERIC_LR4,
+          "j616s must fall back to generic LR4");
 
     CHECK(ntasi_mca_dsp_profile_for_board("j415") == NTASI_MCA_DSP_PROFILE_J415,
           "j415 selects 15-inch MBA profile");
@@ -351,10 +356,100 @@ static void test_silence_stability_and_fullscale_stress(void)
     }
 }
 
+static void test_board_slot_routing(void)
+{
+    static int32_t in[4800 * 2];
+    static int32_t out[4800 * 6];
+    struct ntasi_mca_dsp_state st;
+    const size_t n = 4800u;
+    const double amp = 0.25 * (double)0x7FFFFFFF;
+    double e_in = 0.0;
+    double e_slot[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    size_t i;
+    size_t s;
+
+    /* Invalid tables must be rejected cleanly without corrupting defaults. */
+    ntasi_mca_dsp_init(&st, NTASI_MCA_DSP_PROFILE_GENERIC_LR4);
+    CHECK(!ntasi_mca_dsp_configure_slots(NULL, ntasi_tas2764_j414s_amps, 6u),
+          "NULL state rejected");
+    CHECK(!ntasi_mca_dsp_configure_slots(&st, NULL, 6u),
+          "NULL amp table rejected");
+    CHECK(!ntasi_mca_dsp_configure_slots(&st, ntasi_tas2764_j413_amps,
+                                         NTASI_TAS2764_J413_AMP_COUNT),
+          "4-amp table rejected for 6-amp slot map");
+
+    /* M1-M3 MBP & 15" MBA tables map {LW1=0, RW1=1, LT=2, RT=3, LW2=4, RW2=5}. */
+    CHECK(ntasi_mca_dsp_configure_slots(&st, ntasi_tas2764_j414s_amps,
+                                        NTASI_TAS2764_J414S_AMP_COUNT),
+          "J414s 6-amp table accepted");
+    CHECK(st.slot_role[0] == NTASI_MCA_DSP_SLOT_LEFT_WOOFER &&
+              st.slot_role[1] == NTASI_MCA_DSP_SLOT_RIGHT_WOOFER &&
+              st.slot_role[2] == NTASI_MCA_DSP_SLOT_LEFT_TWEETER &&
+              st.slot_role[3] == NTASI_MCA_DSP_SLOT_RIGHT_TWEETER &&
+              st.slot_role[4] == NTASI_MCA_DSP_SLOT_LEFT_WOOFER &&
+              st.slot_role[5] == NTASI_MCA_DSP_SLOT_RIGHT_WOOFER,
+          "J414s slots must map to LW/RW/LT/RT/LW/RW");
+
+    CHECK(ntasi_mca_dsp_configure_slots(&st, ntasi_tas2764_j415_amps,
+                                        NTASI_TAS2764_J415_AMP_COUNT),
+          "J415 6-amp table accepted");
+    CHECK(st.slot_role[2] == NTASI_MCA_DSP_SLOT_LEFT_TWEETER &&
+              st.slot_role[4] == NTASI_MCA_DSP_SLOT_LEFT_WOOFER,
+          "J415 slots must keep tweeters on 2,3 and woofer-2 on 4,5");
+
+    /* M4 j604/j614/j616 tables swap woofer-2 (slots 2,3) and tweeters (4,5). */
+    CHECK(ntasi_mca_dsp_configure_slots(&st, ntasi_tas2764_j614_j616_amps,
+                                        NTASI_TAS2764_J614_J616_AMP_COUNT),
+          "J614/J616 6-amp table accepted");
+    CHECK(st.slot_role[0] == NTASI_MCA_DSP_SLOT_LEFT_WOOFER &&
+              st.slot_role[1] == NTASI_MCA_DSP_SLOT_RIGHT_WOOFER &&
+              st.slot_role[2] == NTASI_MCA_DSP_SLOT_LEFT_WOOFER &&
+              st.slot_role[3] == NTASI_MCA_DSP_SLOT_RIGHT_WOOFER &&
+              st.slot_role[4] == NTASI_MCA_DSP_SLOT_LEFT_TWEETER &&
+              st.slot_role[5] == NTASI_MCA_DSP_SLOT_RIGHT_TWEETER,
+          "J614/J616 slots must route woofer-2 to 2,3 and tweeters to 4,5");
+
+    /* Drive a 200 Hz left-only bass tone through J614/J616 GENERIC_LR4 slot map:
+     * slots 0 & 2 (LW1, LW2) must receive identical bass, while slot 4 (LT)
+     * must reject 200 Hz by >75 dB (never sending woofer bass to a tweeter). */
+    for (i = 0; i < n; i++) {
+        in[i * 2u + 0u] = (int32_t)(amp * sin(TWO_PI * 200.0 * (double)i / 48000.0));
+        in[i * 2u + 1u] = 0;
+    }
+    ntasi_mca_dsp_reset(&st);
+    CHECK(ntasi_mca_dsp_process_6amp(&st, in, n, out, n * 6u) == NTASI_MCA_RENDER_OK,
+          "J614/J616 200 Hz routing run must succeed");
+    for (i = n / 2u; i < n; i++) {
+        double x = (double)in[i * 2u];
+        CHECK(out[i * 6u + 0u] == out[i * 6u + 2u],
+              "M4 LW1 (slot 0) and LW2 (slot 2) must receive identical woofer samples");
+        CHECK(out[i * 6u + 1u] == 0 && out[i * 6u + 3u] == 0 && out[i * 6u + 5u] == 0,
+              "M4 silent right slots must remain strictly zero");
+        e_in += x * x;
+        for (s = 0; s < 6u; s++) {
+            double v = (double)out[i * 6u + s];
+            e_slot[s] += v * v;
+        }
+    }
+    CHECK(10.0 * log10(fmax(e_slot[0] / e_in, 1e-18)) > -1.0,
+          "M4 LW1 slot 0 must pass 200 Hz bass");
+    CHECK(10.0 * log10(fmax(e_slot[4] / e_in, 1e-18)) < -75.0,
+          "M4 LT slot 4 must reject 200 Hz bass by >75 dB");
+
+    /* Confirm J604 matches J614/J616 slot order too. */
+    CHECK(ntasi_mca_dsp_configure_slots(&st, ntasi_tas2764_j604_amps,
+                                        NTASI_TAS2764_J604_AMP_COUNT),
+          "J604 6-amp table accepted");
+    CHECK(st.slot_role[2] == NTASI_MCA_DSP_SLOT_LEFT_WOOFER &&
+              st.slot_role[4] == NTASI_MCA_DSP_SLOT_LEFT_TWEETER,
+          "J604 slots must route woofer-2 to 2,3 and tweeters to 4,5");
+}
+
 int main(void)
 {
     test_profile_dispatch();
     test_argument_checks();
+    test_board_slot_routing();
     test_generic_lr4_fallback();
     test_j314_calibrated_response();
     test_j316_and_j415_profiles();
