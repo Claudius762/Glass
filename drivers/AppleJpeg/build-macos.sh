@@ -37,7 +37,7 @@ includes=(
     /I "$driver"
     /I "$project_dir/common/adt"
     /I "$driver/../AppleCodecCommon"
-    /I "$driver/../ApplePmgr"
+    /I "$project_dir/common/pmgr"
     /I "$driver/../AppleDart"
 )
 flags=(
@@ -62,7 +62,7 @@ flags=(
 )
 
 sources=(
-    "$driver/../ApplePmgr/ApplePmgrCore.c"
+    "$project_dir/common/pmgr/ApplePmgrCore.c"
     "$driver/../AppleDart/AppleDartCore.c"
     "$driver/../AppleCodecCommon/AppleCodec.c"
     "$driver/../AppleCodecCommon/AppleCodecPlane.c"
