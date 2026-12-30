@@ -181,11 +181,20 @@ class ServiceRecoveryTests(unittest.TestCase):
 
         with patch(
             "auroradbg.service.package_source_revision", return_value="current"
-        ), self.assertRaisesRegex(BusyError, "managed guest is live"):
+        ):
             service._require_current_source("boot.run")
 
         self.assertFalse(service.shutdown_requested)
-        service.events.publish.assert_not_called()
+        service.events.publish.assert_called_once_with(
+            "service.reload.deferred",
+            {
+                "method": "boot.run",
+                "loaded_source": "loaded",
+                "current_source": "current",
+                "boot_state": "running",
+            },
+            level="info",
+        )
 
     def test_stale_daemon_recovers_clean_system_off_then_reloads(self):
         service = self.reload_service({
@@ -215,10 +224,21 @@ class ServiceRecoveryTests(unittest.TestCase):
 
         with patch(
             "auroradbg.service.package_source_revision", return_value="current"
-        ), self.assertRaises(BusyError):
+        ):
             service._require_current_source("boot.run")
 
         service._recover_paused_guest_for_boot.assert_not_called()
+        self.assertFalse(service.shutdown_requested)
+        service.events.publish.assert_called_once_with(
+            "service.reload.deferred",
+            {
+                "method": "boot.run",
+                "loaded_source": "loaded",
+                "current_source": "current",
+                "boot_state": "paused",
+            },
+            level="info",
+        )
 
     def test_a_candidate_that_cannot_import_never_retires_the_daemon(self):
         """The outage case: a broken shared file must fail the call, not the
