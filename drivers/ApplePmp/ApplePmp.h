@@ -8,6 +8,7 @@
 #include <initguid.h>
 
 #include "ApplePmpHandoff.h"
+#include "ApplePmpHandover.h"
 #include "ApplePmpIoctl.h"
 #include "ApplePmpBootargs.h"
 #include "ApplePmpDart.h"
