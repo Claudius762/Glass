@@ -92,6 +92,7 @@ static NTSTATUS WifiDisplayStateCallback(
     return STATUS_SUCCESS;
 }
 
+static VOID WifiWakeQueue(WIFI_DEVICE *W, BOOLEAN Receive);
 static BOOLEAN WifiStandbyQuiet(PVOID Context, BOOLEAN Enter) {
     WIFI_DEVICE *w = (WIFI_DEVICE *)Context;
     KIRQL irql;
@@ -100,6 +101,8 @@ static BOOLEAN WifiStandbyQuiet(PVOID Context, BOOLEAN Enter) {
         InterlockedExchange(&w->Bus.StandbyQuiet, 1);
         InterlockedExchange(&w->JoinCancel, 1);
         InterlockedExchange(&w->DataTimerFast, 0);
+        /* Frames still in the OS ring get no TX completion before the wake. */
+        WifiWakeQueue(w, FALSE);
         if (w->DataTimer) WdfTimerStop(w->DataTimer, TRUE);
         if (w->Timer) WdfTimerStop(w->Timer, TRUE);
         if (w->Cx.Worker) WdfWorkItemFlush(w->Cx.Worker);
@@ -595,9 +598,14 @@ VOID WifiAdvanceTx(NETPACKETQUEUE Queue) {
             LONG port = InterlockedCompareExchange(&w->Port, 0, 0);
             BOOLEAN eapol = WifiIsEapol(q->Packet.Bytes, length);
             if (port == CenPortOpen || (port == CenPortEapolOnly && eapol)) {
-                if (!CenFifoPush(&w->Tx, q->Packet.Bytes, length)) break;
-                pushed = TRUE;
-                if (eapol) {
+                BOOLEAN queued = CenFifoPush(&w->Tx, q->Packet.Bytes, length);
+                /* In standby nothing empties the FIFO before the wake. Drop
+                 * the frame, as if out of range: NDIS writes a full live dump
+                 * for a frame it does not get back. */
+                if (!queued && !InterlockedCompareExchange(&w->Bus.StandbyQuiet, 0, 0)) break;
+                if (queued) pushed = TRUE;
+                else packet->Ignore = 1;
+                if (queued && eapol) {
                     InterlockedIncrement(&w->Gate.EapolTxAccepted);
                     (void)InterlockedCompareExchange64(&w->Gate.FirstEapolTxAcceptTime, (LONG64)CenNow(), 0);
                 }
