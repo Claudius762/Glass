@@ -6,13 +6,14 @@
  *
  * Links and executes the REAL C implementations from:
  *   - Glass/drivers/AppleAgxWddm/core/agxw_*.c
- *   - Glass/drivers/AppleAgxGpu/cores/agx-uat-core/agx_uat.c
+ *   - Glass/drivers/AppleAgxWddm/core/agx_uat.c
  *   - mesa/src/asahi/lib/{agx_chip.c,agx_d3dkmt_core.c,agx_va_runtime_hole.c}
  */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 #include "agxw_profile.h"
 #include "agxw_contract.h"
@@ -155,6 +156,14 @@ static void verify_all_21_profiles_and_mesa(void)
     printf("[1/6] Verifying all 21 unified profiles + T6032 refusal across Glass & Mesa...\n");
     CHECK(sizeof(kAllProfiles) / sizeof(kAllProfiles[0]) == 21u, "expected 21 unified profiles");
 
+    struct agxw_adapter_identity unknown = {0};
+    wchar_t fallback[AGXW_ADAPTER_NAME_CCH];
+    wchar_t architecture[AGXW_ARCH_NAME_CCH];
+    CHECK(!agxw_gpu_architecture(&unknown, architecture) &&
+          wcscmp(architecture, L"AGX") == 0, "unmeasured architecture");
+    agxw_adapter_name(&unknown, fallback);
+    CHECK(wcscmp(fallback, L"Apple Silicon AGX GPU") == 0, "unmeasured GPU");
+
     for (size_t i = 0; i < sizeof(kAllProfiles) / sizeof(kAllProfiles[0]); i++) {
         const struct profile_expect *e = &kAllProfiles[i];
         const struct agxw_hardware_profile *prof = agxw_profile_lookup(e->profile_id);
@@ -168,7 +177,6 @@ static void verify_all_21_profiles_and_mesa(void)
         CHECK(agxw_profile_chip_id(prof) == e->expect_chip_id, e->label);
         CHECK(agxw_profile_gpu_generation(prof) == e->expect_gen, e->label);
         CHECK(agxw_profile_chip_variant(prof) == e->expect_variant, e->label);
-        CHECK(agxw_profile_name(prof) != NULL && strlen(agxw_profile_name(prof)) > 5u, e->label);
 
         struct agxw_g17_params_identity id;
         memset(&id, 0, sizeof(id));
@@ -188,6 +196,16 @@ static void verify_all_21_profiles_and_mesa(void)
         CHECK(gparams.gpu_generation == e->expect_gen, e->label);
         CHECK(gparams.gpu_variant == e->expect_variant, e->label);
         CHECK(gparams.gpu_hal_generation == e->expect_hal, e->label);
+
+        struct agxw_adapter_identity identity = {0};
+        wchar_t actual[AGXW_ADAPTER_NAME_CCH], expected[AGXW_ADAPTER_NAME_CCH];
+        agxw_g17_params_identity_fill(&gparams, &identity);
+        agxw_adapter_name(&identity, actual);
+        CHECK(swprintf(expected, AGXW_ADAPTER_NAME_CCH, L"Apple Silicon AGX GPU G%u%lc",
+                       e->expect_gen, (wint_t)e->expect_variant) > 0, e->label);
+        CHECK(wcscmp(actual, expected) == 0, e->label);
+        CHECK(agxw_gpu_architecture(&identity, architecture) &&
+              wcscmp(architecture, wcsrchr(expected, L' ') + 1) == 0, e->label);
 
         /* Bridge exact KMD GET_PARAMS blob into Mesa's struct drm_asahi_params_global. */
         struct drm_asahi_params_global drm;
@@ -1161,6 +1179,33 @@ static void run_one_g15(const char *label, uint32_t profile_id, uint32_t chip_id
         }
         CHECK(boot->running == 1u && boot->g15 != NULL, label);
 
+        {
+            const struct agxw_g15_boot_state *gs =
+                (const struct agxw_g15_boot_state *)boot->g15;
+            const uint8_t *g = (const uint8_t *)gs->init[AGXW_G15_ID_GLOBALS].buf.cpu;
+            const uint8_t *m = (const uint8_t *)gs->init[AGXW_G15_ID_MAIN].buf.cpu;
+            CHECK(g != NULL && m != NULL, label);
+            CHECK(ld32_le(g, 0x99cu) == 1500u && ld32_le(g, 0x9a0u) == 1000u &&
+                  ld32_le(g, 0x9a4u) == 1500u, label);
+            CHECK(ld32_le(g, 0x9a8u) == 1u && ld32_le(g, 0x9d4u) == 1u, label);
+            if (chip_id == 0x6030u) {
+                /* G15S (T6030): stock 26B123 0x7f4..0x7fc & 40/50/50 thresholds +
+                 * MAIN+0x2786=0 so active-loop DM2 hangs recover inside 3.0 s. */
+                CHECK(ld32_le(g, 0x7f0u) == 1u && ld32_le(g, 0x7f4u) == 1u &&
+                      ld32_le(g, 0x7f8u) == 100u && ld32_le(g, 0x7fcu) == 100u, label);
+                CHECK(ld32_le(g, 0x9ccu) == 40u && ld32_le(g, 0x9d0u) == 50u &&
+                      ld32_le(g, 0x9dcu) == 50u, label);
+                CHECK(ld32_le(m, 0x275cu) == 1u && ld32_le(m, 0x2786u) == 0u &&
+                      ld32_le(m, 0x278au) == 1u, label);
+            } else if (chip_id == 0x6031u) {
+                /* G15C (T6031): preserve 4000/4400/4400 and MAIN+0x2786=1. */
+                CHECK(ld32_le(g, 0x9ccu) == 4000u && ld32_le(g, 0x9d0u) == 4400u &&
+                      ld32_le(g, 0x9dcu) == 4400u, label);
+                CHECK(ld32_le(m, 0x275cu) == 1u && ld32_le(m, 0x2786u) == 1u &&
+                      ld32_le(m, 0x278au) == 1u, label);
+            }
+        }
+
         struct agxw_g17_params_identity pid = {
             boot->trace.id_version, boot->trace.id_counts_1,
             {boot->trace.core_masks[0], boot->trace.core_masks[1], boot->trace.core_masks[2]}};
@@ -1183,9 +1228,10 @@ static void verify_g15_lifecycle(void)
     printf("[3/6] Running simulated-HW E2E lifecycle for Wave 2 (agxw_g15 26B123 + T6032 refusal)...\n");
     run_one_g15("T8122 M3 G15G",       AGXW_PROFILE_T8122, 0x8122u, 0x07022000u, 0x00010100u, 0x3ffu, 0u, 0, 0);
     run_one_g15("T6030 M3 Pro G15S",   AGXW_PROFILE_J514S, 0x6030u, 0x07031100u, 0x00110209u, 0xfffffu, 0u, 0, 0);
+    run_one_g15("J516c M3 Max G15C",   AGXW_PROFILE_J516C, 0x6031u, 0x07041100u, 0x0021040au, 0xffffffffu, 0xffu, 0, 0);
     run_one_g15("T8132 M4 G16G",       AGXW_PROFILE_T8132, 0x8132u, 0x0a021100u, 0x0011010au, 0x3ffu, 0u, 0, 0);
     run_one_g15("T6032 M3 Ultra REFUSE", AGXW_PROFILE_J516C, 0x6031u, 0x07061000u, 0x0002040au, 0xffffffffu, 0xffffffffu, 0, 1);
-    printf("  PASS: T8122 (G15G), T6030 (G15S StateBlock), T8132 (G16G HAL200) booted & off + T6032 refused\n");
+    printf("  PASS: T8122 (G15G), T6030 (G15S), T6031 (G15C), T8132 (G16G HAL200) booted & off + T6032 refused\n");
 }
 
 /* ============================================================================
