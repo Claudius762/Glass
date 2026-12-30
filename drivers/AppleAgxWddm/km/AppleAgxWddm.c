@@ -826,54 +826,16 @@ static VOID AgxwWriteHardwareInfoString(_In_ HANDLE Key,
 static VOID AgxwPublishHardwareInformation(_In_ const AGXW_ADAPTER *Adapter)
 {
     HANDLE key = NULL;
-    WCHAR profileNameBuf[48];
-    PCWSTR adapterString = L"Apple Silicon AGX GPU";
-    PCWSTR chipType = L"Apple Silicon AGX";
+    WCHAR adapterName[AGXW_ADAPTER_NAME_CCH];
     ULONGLONG reportedBytes = 0u;
     ULONG memorySize32 = 0u;
     UNICODE_STRING valueName;
-    uint32_t profileId;
 
     if (Adapter == NULL || Adapter->PhysicalDeviceObject == NULL ||
         KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
 
-    profileId = (Adapter->HardwareProfile != NULL)
-        ? Adapter->HardwareProfile->id
-        : AGXW_PROFILE_G14;
-    if (profileId != AGXW_PROFILE_G14 && Adapter->HardwareProfile != NULL) {
-        const char *ascii = agxw_profile_name(Adapter->HardwareProfile);
-        ULONG n = 0u;
-        while (n + 1u < RTL_NUMBER_OF(profileNameBuf) && ascii[n] != '\0') {
-            profileNameBuf[n] = (WCHAR)(unsigned char)ascii[n];
-            n++;
-        }
-        profileNameBuf[n] = L'\0';
-        adapterString = profileNameBuf;
-        chipType = profileNameBuf;
-    } else if (Adapter->Identity.chip_id == 0x6030u) {
-        adapterString = L"Apple M3 Pro G15S";
-        chipType = L"Apple M3 Pro G15S";
-    } else if (Adapter->Identity.chip_id == 0x6031u ||
-               Adapter->Identity.chip_id == 0x6034u ||
-               Adapter->Identity.gpu_generation == 15u) {
-        adapterString = L"Apple M3 Max G15C";
-        chipType = L"Apple M3 Max G15C";
-    } else if (Adapter->Identity.chip_id == 0x8142u ||
-               Adapter->Identity.gpu_generation == 17u) {
-        adapterString = L"Apple M5 G17G";
-        chipType = L"Apple M5 G17G";
-    } else if (Adapter->Identity.chip_id == 0x8103u) {
-        adapterString = L"Apple M1 G13G";
-        chipType = L"Apple M1 G13G";
-    } else if (Adapter->Identity.chip_id == 0x6000u ||
-               Adapter->Identity.gpu_generation == 13u) {
-        adapterString = L"Apple M1 Pro G13S";
-        chipType = L"Apple M1 Pro G13S";
-    } else {
-        adapterString = L"Apple M2 Pro G14S";
-        chipType = L"Apple M2 Pro G14S";
-    }
+    agxw_adapter_name(&Adapter->Identity, adapterName);
 
     if (AgxwG17LocalPoolReady(Adapter)) {
         reportedBytes = Adapter->BackingPoolPartition.vidmm_local_size;
@@ -896,9 +858,9 @@ static VOID AgxwPublishHardwareInformation(_In_ const AGXW_ADAPTER *Adapter)
         return;
 
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.AdapterString",
-                                adapterString);
+                                adapterName);
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.ChipType",
-                                chipType);
+                                adapterName);
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.DacType",
                                 L"Integrated RAMDAC");
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.BiosString",
