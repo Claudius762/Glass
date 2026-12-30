@@ -1869,12 +1869,13 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
         if (!Dev->BrokerOpen)
             (void)AopBrokerOpen(Dev);
         if (Dev->BrokerOpen) {
-            if (!AopBrokerGetInfo(Dev, info)) {
-                AopBrokerClose(Dev); /* the next try may find a new device */
-            } else if (info->Ready != 0u) {
+            if (AopBrokerGetInfo(Dev, info) && info->Ready != 0u) {
                 ready = TRUE;
                 break;
             }
+            /* The next try may find a new device, and a handle kept while waiting would hold the
+             * old one. */
+            AopBrokerClose(Dev);
         }
         AopSleepMs(250u);
     }
@@ -1893,6 +1894,7 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
         AopSleepMs(200u);
         if (!AopBrokerGetInfo(Dev, info) || info->Ready == 0u) {
             /* Gone again. BootStage stays below 4, so the poll thread retries. */
+            AopBrokerClose(Dev);
             ExFreePoolWithTag(info, AOP_POOL_TAG);
             return;
         }

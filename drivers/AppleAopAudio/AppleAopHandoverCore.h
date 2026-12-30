@@ -18,8 +18,9 @@
  * H2.  Somebody keeps the audio device open (speakerguardd). Windows then refuses the removal by
  *      itself and the old driver goes on.
  * H3.  A halted AOP: the machine started or came back from hibernation. The record is void and the
- *      AOP is started as on any boot. The run bit decides, never the record. An AOP that lost its
- *      power in a SoC sleep (S9) has no firmware to start: that driver does not go.
+ *      AOP is started as on any boot, also by an image that started it before (disabled, hibernated,
+ *      enabled). The run bit decides, never the record. An AOP that lost its power in a SoC sleep
+ *      (S9) has no firmware to start: that driver does not go.
  * H4.  The pause fails (S4, S5): the core has undone it and the AOP runs without an owner. No record
  *      is written (H5).
  * H5.  The AOP runs and there is no record: H1, H4, or a driver from before records. Nobody can take
@@ -40,7 +41,8 @@
  *      any start.
  * H12. The sensor driver keeps the broker's control device open. The old image stays loaded until
  *      that handle is closed, and Windows cannot load the new one. The release fails the sensor
- *      driver's requests and waits until it has closed the handle; the wait is bounded.
+ *      driver's requests and waits until it has closed the handle; the wait is bounded. The sensor
+ *      driver keeps none while it waits for the broker or the display.
  * H13. The AOP does not come back: after the wake the audio service has to answer a question. If it
  *      does not, nothing more is sent and the start asks for a restart.
  * H14. The new driver fails later in its start. Its release pauses the AOP again and writes a new
@@ -49,6 +51,9 @@
  *      paused and sends nothing.
  * H16. The I2C blocks' control words (S18) are only right at the first use of a boot. A new driver
  *      could find the reset value and keep that one, so the loader's words go on.
+ * H17. The device goes while a stream is open: it vanished, Windows did not ask. The circuits and
+ *      streams keep their pointer to the driver's state, so that stays, suspended, until the device
+ *      object is destroyed. A stop, which starts the same device object again, is refused.
  *
  * Pure: no allocation, no locks, no I/O.
  */

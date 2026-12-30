@@ -1014,6 +1014,19 @@ static NTSTATUS AppleAopEvtQueryGoAway(WDFDEVICE Device)
     return STATUS_SUCCESS;
 }
 
+/* A stop would start this same device again, with its circuits already there. The resources are
+ * fixed, so there is nothing to rebalance. */
+static NTSTATUS AppleAopEvtQueryStop(WDFDEVICE Device)
+{
+    UNREFERENCED_PARAMETER(Device);
+    return STATUS_DEVICE_BUSY;
+}
+
+static VOID AppleAopEvtDeviceDestroy(WDFOBJECT Object)
+{
+    AppleAopT8152Free(AppleAopGetContext((WDFDEVICE)Object));
+}
+
 NTSTATUS AppleAopEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 {
     WDF_PNPPOWER_EVENT_CALLBACKS pnp;
@@ -1044,7 +1057,7 @@ NTSTATUS AppleAopEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     pnp.EvtDeviceReleaseHardware = AppleAopEvtReleaseHardware;
     pnp.EvtDeviceD0Entry = AppleAopEvtD0Entry;
     pnp.EvtDeviceD0Exit = AppleAopEvtD0Exit;
-    pnp.EvtDeviceQueryStop = AppleAopEvtQueryGoAway;
+    pnp.EvtDeviceQueryStop = AppleAopEvtQueryStop;
     pnp.EvtDeviceQueryRemove = AppleAopEvtQueryGoAway;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
 
@@ -1067,6 +1080,7 @@ NTSTATUS AppleAopEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
         return status;
 
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, NTASI_AOP_ADAPTER);
+    attributes.EvtDestroyCallback = AppleAopEvtDeviceDestroy;
     status = WdfDeviceCreate(&DeviceInit, &attributes, &device);
     if (!NT_SUCCESS(status))
         return status;

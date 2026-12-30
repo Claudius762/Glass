@@ -5132,6 +5132,10 @@ static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE S
     run = (T8152Read32(State->Mapped[NTASI_T8152_RES_ASC], NTASI_AOP_CPU_CONTROL) &
            NTASI_AOP_CPU_RUN) != 0u;
     result = ntasi_aop_handover_plan(run, have ? r : NULL, length, &place);
+    /* H3: the AOP ran when the record was written and is halted now, so it lost its power since.
+     * This image may still be the one that started it then. */
+    if (have && result == NTASI_AOP_HANDOVER_BOOT)
+        g_T8152AopStartedOnce = FALSE;
 
     /* H6: before the wake. */
     if (have && (result == NTASI_AOP_HANDOVER_TAKE || result == NTASI_AOP_HANDOVER_BOOT) &&
@@ -5371,6 +5375,7 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
     st->Parent = Adapter;
     st->Device = Adapter->Device;
     Adapter->T8152 = st;
+    Adapter->T8152Memory = st;
     Adapter->IsT8152 = TRUE;
     {
         ULONGLONG first = 0ULL;
@@ -5770,8 +5775,22 @@ VOID AppleAopT8152ReleaseHardware(PNTASI_AOP_ADAPTER Adapter)
         st->SleepWork = NULL;
     }
 
+    /* A device that vanished still has its circuits, and perhaps an open stream, with a pointer to
+     * this state: they find it suspended, and it is freed with the device object. */
+    if (st->CtrlLock != NULL) {
+        WdfWaitLockAcquire(st->CtrlLock, NULL);
+        st->Suspended = TRUE;
+        WdfWaitLockRelease(st->CtrlLock);
+    }
     T8152UnmapResources(st);
-    ExFreePoolWithTag(st, NTASI_T8152_POOL_TAG);
+}
+
+VOID AppleAopT8152Free(PNTASI_AOP_ADAPTER Adapter)
+{
+    if (Adapter->T8152Memory != NULL) {
+        ExFreePoolWithTag(Adapter->T8152Memory, NTASI_T8152_POOL_TAG);
+        Adapter->T8152Memory = NULL;
+    }
 }
 
 /* V3: one render stream's pump state. Caller holds DmaLock. */

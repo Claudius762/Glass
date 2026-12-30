@@ -406,6 +406,8 @@ BOOLEAN  AppleAopT8152DetectResources(WDFCMRESLIST ResourcesTranslated);
 NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
                                       WDFCMRESLIST ResourcesTranslated);
 VOID     AppleAopT8152ReleaseHardware(PNTASI_AOP_ADAPTER Adapter);
+/* Free the state: with the device object, when no circuit or stream is left. */
+VOID     AppleAopT8152Free(PNTASI_AOP_ADAPTER Adapter);
 /* Whether a new driver could go on after this one (AppleAopHandoverCore.h). */
 BOOLEAN  AppleAopT8152MayGo(PNTASI_AOP_T8152_STATE State);
 VOID     AppleAopT8152D0Entry(PNTASI_AOP_ADAPTER Adapter,

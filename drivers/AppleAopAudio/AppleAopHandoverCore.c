@@ -32,10 +32,12 @@ void ntasi_aop_handover_seal(struct ntasi_aop_handover_record *r)
     r->crc = record_crc(r);
 }
 
-/* Three header blocks and the data inside the buffer, as ntasi_aop_afk_ring_parse wants it. */
+/* Three header blocks and the data inside the buffer, as ntasi_aop_afk_ring_parse gives it. The
+ * arena is device memory: an unaligned pointer word would fault. */
 static bool ring_ok(const struct ntasi_aop_handover_ring *g, uint32_t length)
 {
-    if (g->block_size < sizeof(uint32_t) || (g->block_size & (g->block_size - 1u)) != 0u ||
+    if (g->offset % NTASI_AOP_AFK_RB_BLOCK_STEP != 0u ||
+        g->block_size < sizeof(uint32_t) || (g->block_size & (g->block_size - 1u)) != 0u ||
         g->buf_size <= NTASI_AOP_QE_SIZE || g->buf_size % g->block_size != 0u)
         return false;
     return (uint64_t)g->offset + 3u * (uint64_t)g->block_size + g->buf_size <= length;
@@ -101,7 +103,8 @@ static bool lists_ok(const struct ntasi_aop_handover_record *r)
             return false;
     }
     for (i = 0; i < r->service_count; i++) {
-        if (r->services[i].ep > 0xffu)
+        if (r->services[i].ep < FIRST_EP ||
+            r->services[i].ep >= FIRST_EP + NTASI_AOP_HANDOVER_SLOTS)
             return false;
         for (k = 0; k < NTASI_AOP_HANDOVER_NAME_BYTES && r->services[i].name[k] != '\0'; k++)
             ;
@@ -130,7 +133,7 @@ static bool record_ok(const struct ntasi_aop_handover_record *r, size_t length,
     if (!slots_ok(r, place) || !lists_ok(r))
         return false;
     if (r->audio_ep < FIRST_EP || r->audio_ep >= FIRST_EP + NTASI_AOP_HANDOVER_SLOTS ||
-        r->audio_seq > 0xffffu || r->epic_sub_version > 0xffu)
+        r->audio_seq > 0xffffu || (r->epic_sub_version != 2u && r->epic_sub_version != 4u))
         return false;
     audio = &r->slots[r->audio_ep - FIRST_EP];
     return audio->rx.buf_size != 0u && audio->tx.buf_size != 0u;

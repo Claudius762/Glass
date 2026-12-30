@@ -149,6 +149,8 @@ static void test_bounds(void)
     /* the rings: three header blocks and the data have to fit the buffer */
     refused(r.slots[2].rx.offset = PAGE);
     refused(r.slots[2].rx.offset = 0xfffffff0u);
+    refused(r.slots[2].rx.offset += 1u); /* an unaligned pointer word faults */
+    refused(r.slots[2].tx.offset += 4u);
     refused(r.slots[2].tx.buf_size = 0x2000u);
     refused(r.slots[2].tx.buf_size = 0xffffffc0u);
     refused(r.slots[2].tx.block_size = 0u);
@@ -167,9 +169,12 @@ static void test_bounds(void)
     refused(r.audio_ep = 0x31u);
     refused(r.audio_ep = 0x23u); /* never started */
     refused(r.audio_seq = 0x10000u);
-    refused(r.epic_sub_version = 0x100u);
+    refused(r.epic_sub_version = 0u);
+    refused(r.epic_sub_version = 3u);
+    accepted(r.epic_sub_version = 2u);
     refused(r.service_count = NTASI_AOP_HANDOVER_SERVICES + 1u);
-    refused(r.services[0].ep = 0x100u);
+    refused(r.services[0].ep = 0x1fu);
+    refused(r.services[0].ep = 0x31u);
     refused(memset(r.services[0].name, 'x', sizeof(r.services[0].name)));
     refused(r.setup_done = 2u);
     refused(r.devices[1].attached = 2u);
