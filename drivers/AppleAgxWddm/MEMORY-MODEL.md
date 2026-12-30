@@ -30,6 +30,7 @@ Design decision 5 (2026-11-21). This states what `km/AppleAgxWddmPaging.c`, the 
 ## The rules, and where they stand
 
 - **R1 (rule A). After an unmap, no GPU page-table entry keeps the old page.** HOLDS: fixed by the revoke (ruling 1), driven through the real UPDATE path (ruling 8: u1, u5), and, since A13's fix, no twin is built by copying VidMm's page (a13, a13b PASS; both failed before it).
+  - On the AGX3 backend a VA range keeps its hardware table page (32 MiB for a leaf table, 64 GiB for a level 1 table): when a level 1 or 2 entry is written, the table it names is moved into the page kept for the range, so a twin's hardware page can change then, and only then. See FAILURE-MODES-keep-table-pages.md; `AgxwKeepTablePages` = 0 turns it off.
   - Twins are kept across an unmap and resolve to themselves (a2 PASS). A reused aperture offset never resolves to the old twin (a7 PASS).
   - A ledger entry never outlives its allocation (part 8, point 2; the coordinator's ruling).
     - (a) Every lookup that matches an entry to an allocation requires the entry's stamp, the allocation's CreateGeneration recorded at MAP (64-bit, never reused, never 0). Those lookups are the VIRTUAL plan, the owned-parts and mappers marking, the content owner, the MAP replay, and Memory.c's six lookups. The handle alone never matches again: a recycled address gives a new allocation an old handle. A stamp of 0 matches nothing. A handle match with another stamp is counted (`PagingLedgerStampMismatches`).
