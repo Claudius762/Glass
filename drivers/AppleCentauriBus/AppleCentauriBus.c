@@ -26,6 +26,7 @@ typedef struct _BUS_CONTEXT {
     BOOLEAN InitialDrain,ColdAdmitted,Closing,ResourcesHeld;
     volatile LONG ConfigReferences;
     ULONG StopCount,StopTrail[12][2]; /* AppleCentauriBusStopV1: step, status */
+    WDFWAITLOCK MarkLock; /* the trail and its registry value; taken last */
     volatile LONG RecoveryRequested; /* one fault-recovery restart per start */
     volatile LONG ResumeRequested; /* one standby/hibernate resume restart per start */
     BOOLEAN Suspended; /* D3 hibernate: the N1 is clamped, D0 must reload */
@@ -495,11 +496,17 @@ static VOID RecordStart(WDFDEVICE Device,BUS_CONTEXT *b,ULONG Phase,NTSTATUS Sta
  * step and last wait value, abandoned consumer references and leases, then up
  * to 12 (step, status) pairs oldest first}. Steps: 0x01 query stop, 0x02
  * query remove, 0x03 surprise removal, 0x10 D0 exit (status = target state),
- * 0x20 release, 0x21 config references held, 0x22 provider stop, 0x23 PCIe
- * quiet (no provider owner), 0x24 released, 0x30 prepare after a stop. */
+ * 0x11 D0 entry queues the reload, 0x12 clamped for D3, 0x13 the reload asks
+ * for the restart, 0x14 already queued, 0x15 the N1 kept its power, 0x16 warm
+ * D3, 0x17 clamped for standby, 0x18 the end of standby queues the reload,
+ * 0x19 standby clamp failed, 0x20 release, 0x21 config references held, 0x22
+ * provider stop, 0x23 PCIe quiet (no provider owner), 0x24 released, 0x30
+ * prepare after a stop. The reload runs in a work item and marks steps of its
+ * own, so a step that queues it is marked first. */
 static VOID BusMark(BUS_CONTEXT *b,ULONG Step,NTSTATUS Status) {
     DECLARE_CONST_UNICODE_STRING(name,L"AppleCentauriBusStopV1");
     WDFKEY key;ULONG r[12+24],i,n,count;
+    WdfWaitLockAcquire(b->MarkLock,NULL);
     n=++b->StopCount;b->StopTrail[(n-1)%12][0]=Step;b->StopTrail[(n-1)%12][1]=(ULONG)Status;
     r[0]=0x31544243u;r[1]=n;r[2]=(ULONG)InterlockedCompareExchange(&b->ConfigReferences,0,0);
     r[3]=(ULONG)InterlockedCompareExchange(&b->Provider.References,0,0);
@@ -509,10 +516,10 @@ static VOID BusMark(BUS_CONTEXT *b,ULONG Step,NTSTATUS Status) {
     count=n<12?n:12;
     for(i=0;i<12;i++){ULONG k=(n-count+i)%12;r[12+2*i]=i<count?b->StopTrail[k][0]:0;r[13+2*i]=i<count?b->StopTrail[k][1]:0;}
     if(!NT_SUCCESS(WdfDeviceOpenRegistryKey(b->Device,PLUGPLAY_REGKEY_DEVICE,KEY_READ|KEY_WRITE,
-        WDF_NO_OBJECT_ATTRIBUTES,&key)))return;
+        WDF_NO_OBJECT_ATTRIBUTES,&key))){WdfWaitLockRelease(b->MarkLock);return;}
     (void)WdfRegistryAssignValue(key,&name,REG_BINARY,sizeof(r),r);
     (void)ZwFlushKey(WdfRegistryWdmGetHandle(key));
-    WdfRegistryClose(key);
+    WdfRegistryClose(key);WdfWaitLockRelease(b->MarkLock);
 }
 /* Recovery requested by a radio consumer (RequestRecovery): restart this
  * device, which removes the radios, quiets the whole N1 (clamp/PERST) and
@@ -672,7 +679,7 @@ static VOID BusStandbyWork(WDFWORKITEM Item) {
     if(b->StandbyClamped) {
         if(!b->Closing && (!displayOff || !epochActive)) {
             if(!InterlockedExchange(&b->ResumeRequested,1) && b->ResumeWork) {
-                WdfWorkItemEnqueue(b->ResumeWork);BusMark(b,0x18,STATUS_SUCCESS);
+                BusMark(b,0x18,STATUS_SUCCESS);WdfWorkItemEnqueue(b->ResumeWork);
             }
         }
         WdfWaitLockRelease(b->StandbyLock);return;
@@ -718,7 +725,7 @@ static VOID BusStandbyWork(WDFWORKITEM Item) {
         WdfWaitLockRelease(b->Lock);
         if(InterlockedCompareExchange(&b->DisplayOff,0,0)==0 || !g->EpochActive) {
             if(!InterlockedExchange(&b->ResumeRequested,1) && b->ResumeWork) {
-                WdfWorkItemEnqueue(b->ResumeWork);BusMark(b,0x18,STATUS_SUCCESS);
+                BusMark(b,0x18,STATUS_SUCCESS);WdfWorkItemEnqueue(b->ResumeWork);
             }
         }
     } else {
@@ -935,6 +942,7 @@ static BOOLEAN BusHardwarePowerLost(BUS_CONTEXT *b) {
 static VOID BusResumeRestart(WDFWORKITEM Item) {
     BUS_CONTEXT *b=BusContext(WdfWorkItemGetParentObject(Item));
     BusMark(b,0x13,STATUS_SUCCESS);
+    if(b->Closing)return; /* Already on its way out: no restart on top of that. */
     WdfDeviceSetFailed(b->Device,WdfDeviceFailedAttemptRestart);
 }
 NTSTATUS BusD0Entry(WDFDEVICE Device,WDF_POWER_DEVICE_STATE Previous) {
@@ -956,7 +964,7 @@ NTSTATUS BusD0Entry(WDFDEVICE Device,WDF_POWER_DEVICE_STATE Previous) {
         /* No new leases and no consumer recovery calls on this load. */
         WdfWaitLockAcquire(b->Lock,NULL);b->Provider.Closing=TRUE;WdfWaitLockRelease(b->Lock);
         if(!InterlockedExchange(&b->ResumeRequested,1) && b->ResumeWork) {
-            WdfWorkItemEnqueue(b->ResumeWork);BusMark(b,0x11,(NTSTATUS)Previous);
+            BusMark(b,0x11,(NTSTATUS)Previous);WdfWorkItemEnqueue(b->ResumeWork);
         } else BusMark(b,0x14,(NTSTATUS)Previous);
         return STATUS_SUCCESS;
     }
@@ -1002,6 +1010,7 @@ NTSTATUS BusAdd(WDFDRIVER Driver,PWDFDEVICE_INIT Init) {
     }
     WDF_OBJECT_ATTRIBUTES_INIT(&a);a.ParentObject=device;
     status=WdfWaitLockCreate(&a,&b->StandbyLock);if(!NT_SUCCESS(status))return status;
+    status=WdfWaitLockCreate(&a,&b->MarkLock);if(!NT_SUCCESS(status))return status;
     WDF_OBJECT_ATTRIBUTES_INIT(&a);a.ParentObject=device;return WdfWaitLockCreate(&a,&b->Lock);
 }
 NTSTATUS DriverEntry(PDRIVER_OBJECT Driver,PUNICODE_STRING Registry) {
