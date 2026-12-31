@@ -32,7 +32,7 @@ enum { PowerActionNone, PowerActionHibernate, PowerActionShutdownOff };
 #define WdfWorkItemGetParentObject(x) ((void)(x), &bus)
 
 static BUS_CONTEXT bus;
-static int action, locked, clamps, clamp_fails, power_lost, reads, queued, restarts;
+static int action, locked, clamps, clamp_fails, power_lost, master_off, bar_reads, reads, queued, restarts;
 static ULONG steps[16], marks;
 static int WdfDeviceGetSystemPowerAction(WDFDEVICE d) { (void)d; return action; }
 static void WdfWaitLockAcquire(WDFWAITLOCK l, void *t) { (void)l; (void)t; ++locked; }
@@ -44,10 +44,10 @@ static void BusMark(BUS_CONTEXT *b, ULONG step, NTSTATUS status) { (void)b; (voi
 /* A chip that lost its power answers with all-ones. */
 static int ReadPcie(void *b, int space, unsigned f, uint32_t off, unsigned width, uint32_t *v) {
     (void)b; (void)width; ++reads;
-    *v = space != CEN_ECAM || f || power_lost ? UINT32_MAX : off ? 0x00100006 : 0x1901106b; return 0;
+    *v = space != CEN_ECAM || f || power_lost ? UINT32_MAX : !off ? 0x1901106b : master_off ? 0x00100002 : 0x00100006; return 0;
 }
 static int ReadCore(void *b, int space, unsigned f, uint32_t off, uint32_t *v) {
-    (void)b; ++reads; *v = space != CEN_BAR || f || off != 0x8000 || power_lost ? UINT32_MAX : 2; return 0;
+    (void)b; ++reads; ++bar_reads; *v = space != CEN_BAR || f || off != 0x8000 || power_lost ? UINT32_MAX : 2; return 0;
 }
 /* Only the whole chip: a radio's own stop has no place in the bus's D3. */
 static int Quiet(BUS_CONTEXT *b, int function) { (void)b; clamps += function == -1; return clamp_fails ? -1 : 0; }
@@ -70,7 +70,7 @@ static void sleep_with(const char *name, enum cen_phase phase, int error, int wh
     scenario = name; memset(&bus, 0, sizeof(bus));
     bus.Provider.Core.phase = phase; bus.Provider.Core.error = error; bus.Provider.OwnerHeld = 1;
     bus.ResourcesHeld = 1; bus.ResumeWork = (WDFWORKITEM)(void *)&one; bus.Pcie.link_up = 1;
-    action = why; clamps = power_lost = reads = queued = restarts = 0; marks = 0;
+    action = why; clamps = power_lost = master_off = bar_reads = reads = queued = restarts = 0; marks = 0;
 }
 static void down(void) { check(BusD0Exit(&bus, WdfPowerDeviceD3) == STATUS_SUCCESS && !locked, "D3 is accepted"); }
 static void reloads(void) {
@@ -108,6 +108,9 @@ int main(void) {
     down(); reloads(); check(!reads, "nothing behind the port is read");
     sleep_with("warm, no link", CEN_FAILED, CEN_IO, PowerActionNone); bus.Pcie.link_up = 0;
     down(); reloads(); check(!reads, "nothing behind the port is read");
+    /* The same clamp, given up earlier: the link is up, bus mastering is off. */
+    sleep_with("warm, clamp given up", CEN_FAILED, CEN_QUARANTINED, PowerActionNone); master_off = 1;
+    down(); reloads(); check(reads && !bar_reads, "no register of the chip is read");
     sleep_with("not started", CEN_NEW, 0, PowerActionHibernate); down();
     check(!clamps && !bus.Suspended && !bus.WarmSuspended, "nothing is touched");
     check(BusD0Entry(&bus, WdfPowerDeviceD3) == STATUS_DEVICE_NOT_READY && !queued && !reads, "no restart loop");
