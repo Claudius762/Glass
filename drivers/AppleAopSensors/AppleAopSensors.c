@@ -172,6 +172,13 @@ typedef struct _AOP_CAL_BLOB {
     uint8_t  Data[AOP_MAX_CAL_BYTES];
 } AOP_CAL_BLOB;
 
+/* PollCall once AopStopPollThread has given up on the call the poll thread was in. */
+#define AOP_POLL_LOST (-1)
+
+/* AppleAopAudio itself gives up on a call after 350 ms. A call seen at the end of two of these
+ * rounds in a row does not return. */
+#define AOP_POLL_STOP_ROUND_MS 10000u
+
 typedef struct _AOP_DEVICE_CONTEXT {
     WDFDEVICE       Device;
     WDFSPINLOCK     StateLock;
@@ -198,6 +205,8 @@ typedef struct _AOP_DEVICE_CONTEXT {
     BOOLEAN         UseAopBroker;
     HANDLE          BrokerHandle;
     BOOLEAN         BrokerOpen;
+    volatile LONG   PollCall;      /* the call to AppleAopAudio in progress, 0 outside of one */
+    LONG            PollCallCount; /* number of the last call, only for the poll thread */
     NTASI_AOP_SENSOR_EPIC_REQ  BrokerEpicReq;
     NTASI_AOP_SENSOR_EPIC_RESP BrokerEpicResp;
     NTASI_AOP_SENSOR_POLL_OUT  BrokerPollOut;
@@ -1437,13 +1446,51 @@ static void AopPumpOnce(PAOP_DEVICE_CONTEXT Dev)
         AopHandleMboxMsg(Dev, ep, msg);
 }
 
+static void AopBrokerEnter(PAOP_DEVICE_CONTEXT Dev)
+{
+    Dev->PollCallCount = (Dev->PollCallCount == MAXLONG) ? 1 : Dev->PollCallCount + 1;
+    InterlockedExchange(&Dev->PollCall, Dev->PollCallCount);
+}
+
+/*
+ * Does not return once AopStopPollThread has given up on this thread. The device can be gone then,
+ * and with it the lock, the registers and the HID device that the callers would use next. So the
+ * thread ends here, without the small buffers its callers hold.
+ */
+static void AopBrokerLeave(PAOP_DEVICE_CONTEXT Dev)
+{
+    if (InterlockedCompareExchange(&Dev->PollCall, 0, Dev->PollCallCount) == Dev->PollCallCount)
+        return;
+    if (Dev->BrokerHandle != NULL)
+        (void)ZwClose(Dev->BrokerHandle);
+    (void)PsTerminateSystemThread(STATUS_CANCELLED);
+}
+
 static void AopBrokerClose(PAOP_DEVICE_CONTEXT Dev)
 {
-    if (Dev->BrokerHandle != NULL) {
-        (void)ZwClose(Dev->BrokerHandle);
-        Dev->BrokerHandle = NULL;
-    }
+    HANDLE handle = Dev->BrokerHandle;
+
+    Dev->BrokerHandle = NULL;
     Dev->BrokerOpen = FALSE;
+    if (handle != NULL) {
+        AopBrokerEnter(Dev);
+        (void)ZwClose(handle);
+        AopBrokerLeave(Dev);
+    }
+}
+
+static NTSTATUS AopBrokerIoctl(PAOP_DEVICE_CONTEXT Dev, ULONG Code, PVOID In, ULONG InLen,
+                               PVOID Out, ULONG OutLen)
+{
+    IO_STATUS_BLOCK iosb;
+    NTSTATUS status;
+
+    RtlZeroMemory(&iosb, sizeof(iosb));
+    AopBrokerEnter(Dev);
+    status = ZwDeviceIoControlFile(Dev->BrokerHandle, NULL, NULL, NULL, &iosb, Code,
+                                   In, InLen, Out, OutLen);
+    AopBrokerLeave(Dev);
+    return status == STATUS_PENDING ? STATUS_UNSUCCESSFUL : status;
 }
 
 static NTSTATUS AopBrokerOpenByName(PAOP_DEVICE_CONTEXT Dev, PCUNICODE_STRING DeviceName)
@@ -1456,11 +1503,13 @@ static NTSTATUS AopBrokerOpenByName(PAOP_DEVICE_CONTEXT Dev, PCUNICODE_STRING De
                                OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, NULL, NULL);
     RtlZeroMemory(&iosb, sizeof(iosb));
 
+    AopBrokerEnter(Dev);
     status = ZwCreateFile(&Dev->BrokerHandle,
                           FILE_READ_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
                           &oa, &iosb, NULL, FILE_ATTRIBUTE_NORMAL,
                           FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN,
                           FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+    AopBrokerLeave(Dev);
     if (!NT_SUCCESS(status)) {
         Dev->BrokerHandle = NULL;
         return status;
@@ -1481,8 +1530,11 @@ static NTSTATUS AopBrokerOpen(PAOP_DEVICE_CONTEXT Dev)
     /* Prefer the non-power-managed control device (\Device\AppleAopBroker) so
      * D0Exit/removal never blocks on AppleAopAudio's power-managed queue. */
     status = AopBrokerOpenByName(Dev, &devName);
-    if (NT_SUCCESS(status))
-        return STATUS_SUCCESS;
+    if (status != STATUS_OBJECT_NAME_NOT_FOUND) {
+        if (!NT_SUCCESS(status))
+            Dev->Live.LastError = (uint32_t)status;
+        return status;
+    }
 
     /* Fallback for legacy AOP audio drivers (e.g. J516c) that only publish
      * GUID_DEVINTERFACE_APPLE_AOP_AUDIO without the separate control device. */
@@ -1504,18 +1556,15 @@ static NTSTATUS AopBrokerOpen(PAOP_DEVICE_CONTEXT Dev)
 
 static BOOLEAN AopBrokerGetInfo(PAOP_DEVICE_CONTEXT Dev, PNTASI_AOP_SENSOR_BROKER_INFO OutInfo)
 {
-    IO_STATUS_BLOCK iosb;
     NTSTATUS st;
 
     if (!Dev->BrokerOpen || OutInfo == NULL)
         return FALSE;
 
     RtlZeroMemory(OutInfo, sizeof(*OutInfo));
-    RtlZeroMemory(&iosb, sizeof(iosb));
-    st = ZwDeviceIoControlFile(Dev->BrokerHandle, NULL, NULL, NULL, &iosb,
-                               IOCTL_NTASI_AOP_SENSOR_GET_INFO,
-                               NULL, 0u, OutInfo, (ULONG)sizeof(*OutInfo));
-    if (!NT_SUCCESS(st) || st == STATUS_PENDING) {
+    st = AopBrokerIoctl(Dev, IOCTL_NTASI_AOP_SENSOR_GET_INFO, NULL, 0u,
+                        OutInfo, (ULONG)sizeof(*OutInfo));
+    if (!NT_SUCCESS(st)) {
         Dev->Live.LastError = (uint32_t)st;
         return FALSE;
     }
@@ -1531,7 +1580,6 @@ static BOOLEAN AopBrokerEpicCall(
     uint32_t BodyLen,
     uint32_t RetLen)
 {
-    IO_STATUS_BLOCK iosb;
     NTSTATUS st;
 
     if (!Dev->BrokerOpen || BodyLen > NTASI_AOP_BROKER_EPIC_BODY_MAX)
@@ -1539,7 +1587,6 @@ static BOOLEAN AopBrokerEpicCall(
 
     RtlZeroMemory(&Dev->BrokerEpicReq, sizeof(Dev->BrokerEpicReq));
     RtlZeroMemory(&Dev->BrokerEpicResp, sizeof(Dev->BrokerEpicResp));
-    RtlZeroMemory(&iosb, sizeof(iosb));
 
     Dev->BrokerEpicReq.Ep = Ep;
     Dev->BrokerEpicReq.Subtype = Subtype;
@@ -1549,11 +1596,10 @@ static BOOLEAN AopBrokerEpicCall(
     if (BodyLen > 0u && Body != NULL)
         RtlCopyMemory(Dev->BrokerEpicReq.Body, Body, BodyLen);
 
-    st = ZwDeviceIoControlFile(Dev->BrokerHandle, NULL, NULL, NULL, &iosb,
-                               IOCTL_NTASI_AOP_SENSOR_EPIC_CALL,
-                               &Dev->BrokerEpicReq, (ULONG)sizeof(Dev->BrokerEpicReq),
-                               &Dev->BrokerEpicResp, (ULONG)sizeof(Dev->BrokerEpicResp));
-    if (!NT_SUCCESS(st) || st == STATUS_PENDING)
+    st = AopBrokerIoctl(Dev, IOCTL_NTASI_AOP_SENSOR_EPIC_CALL,
+                        &Dev->BrokerEpicReq, (ULONG)sizeof(Dev->BrokerEpicReq),
+                        &Dev->BrokerEpicResp, (ULONG)sizeof(Dev->BrokerEpicResp));
+    if (!NT_SUCCESS(st))
         return FALSE;
 
     Dev->ReplyReceived = TRUE;
@@ -1572,7 +1618,6 @@ static BOOLEAN AopBrokerEpicCall(
 /* FALSE once the broker stopped answering: its device went away or lost power. */
 static BOOLEAN AopPollBroker(PAOP_DEVICE_CONTEXT Dev)
 {
-    IO_STATUS_BLOCK iosb;
     NTSTATUS st;
     ULONG i;
 
@@ -1580,11 +1625,9 @@ static BOOLEAN AopPollBroker(PAOP_DEVICE_CONTEXT Dev)
         return FALSE;
 
     RtlZeroMemory(&Dev->BrokerPollOut, sizeof(Dev->BrokerPollOut));
-    RtlZeroMemory(&iosb, sizeof(iosb));
-    st = ZwDeviceIoControlFile(Dev->BrokerHandle, NULL, NULL, NULL, &iosb,
-                               IOCTL_NTASI_AOP_SENSOR_POLL_REPORTS,
-                               NULL, 0u, &Dev->BrokerPollOut, (ULONG)sizeof(Dev->BrokerPollOut));
-    if (!NT_SUCCESS(st) || st == STATUS_PENDING)
+    st = AopBrokerIoctl(Dev, IOCTL_NTASI_AOP_SENSOR_POLL_REPORTS, NULL, 0u,
+                        &Dev->BrokerPollOut, (ULONG)sizeof(Dev->BrokerPollOut));
+    if (!NT_SUCCESS(st))
         return FALSE;
 
     for (i = 0u; i < Dev->BrokerPollOut.ReportCount && i < NTASI_AOP_BROKER_MAX_REPORTS; i++) {
@@ -1866,21 +1909,29 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
     WdfSpinLockRelease(Dev->StateLock);
 
     for (waitIter = 0u; waitIter < Tries && !InterlockedCompareExchange(&Dev->Stopping, 0, 0); waitIter++) {
-        if (!Dev->BrokerOpen)
-            (void)AopBrokerOpen(Dev);
+        /*
+         * A broker that refuses to be opened or refuses the request is about to be deleted, and it
+         * waits for this handle to go. Opened again right after the close, the new handle would
+         * meet the deletion, and that open may never return. The poll thread looks again in 5 s.
+         */
+        if (!Dev->BrokerOpen) {
+            NTSTATUS status = AopBrokerOpen(Dev);
+            if (status == STATUS_NO_SUCH_DEVICE || status == STATUS_DEVICE_NOT_READY)
+                break;
+        }
         if (Dev->BrokerOpen) {
-            if (AopBrokerGetInfo(Dev, info) && info->Ready != 0u) {
+            if (!AopBrokerGetInfo(Dev, info))
+                break;
+            if (info->Ready != 0u) {
                 ready = TRUE;
                 break;
             }
-            /* The next try may find a new device, and a handle kept while waiting would hold the
-             * old one. */
-            AopBrokerClose(Dev);
         }
         AopSleepMs(250u);
     }
 
     if (!ready) {
+        AopBrokerClose(Dev);
         if (Dev->Live.LastError == 0u)
             Dev->Live.LastError = (uint32_t)STATUS_DEVICE_NOT_READY;
         ExFreePoolWithTag(info, AOP_POOL_TAG);
@@ -1906,6 +1957,12 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
             lastCount = info->ServiceCount;
             stableTicks = 0u;
         }
+    }
+    if (InterlockedCompareExchange(&Dev->Stopping, 0, 0)) {
+        /* Somebody waits for this thread: do not start about 20 calls now. */
+        AopBrokerClose(Dev);
+        ExFreePoolWithTag(info, AOP_POOL_TAG);
+        return;
     }
 
     Dev->EpicV4 = (info->EpicSubVersion >= 4u) ? TRUE : FALSE;
@@ -2237,7 +2294,7 @@ static void AopPollThreadRoutine(_In_ PVOID StartContext)
         if (dev->Live.BootStage == 4u) {
             if (dev->UseAopBroker) {
                 if (!AopPollBroker(dev)) {
-                    AopBrokerClose(dev);
+                    /* Asleep or leaving: the first request on the handle that is still open tells. */
                     AopBootAndConfigureSensorsBroker(dev, 120u);
                     idleTicks = 0u;
                     continue;
@@ -2309,7 +2366,6 @@ static void AopPollThreadRoutine(_In_ PVOID StartContext)
         AopQuietSensors(dev);
     if (dev->UseAopBroker)
         AopBrokerClose(dev);
-
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
@@ -2645,6 +2701,10 @@ static NTSTATUS AopStartPollThread(PAOP_DEVICE_CONTEXT Dev)
     HANDLE hThread = NULL;
     NTSTATUS status;
 
+    /* The lost thread still has the buffers of this context. A restarted device has a new one. */
+    if (InterlockedCompareExchange(&Dev->PollCall, 0, 0) == AOP_POLL_LOST)
+        return STATUS_DEVICE_BUSY;
+
     KeResetEvent(&Dev->StopEvent);
     InterlockedExchange(&Dev->Stopping, 0);
     status = PsCreateSystemThread(&hThread, THREAD_ALL_ACCESS, NULL, NULL, NULL,
@@ -2681,12 +2741,34 @@ static NTSTATUS AopDisplayStateCallback(
     return STATUS_SUCCESS;
 }
 
+/*
+ * A call into AppleAopAudio that never returns must not hold up the power change or the removal
+ * that wants this thread gone: Windows could then neither update another driver nor restart. Such a
+ * thread is left behind, and AopBrokerLeave ends it before it can touch the device. The context and
+ * the image stay for it: the two references are never dropped, even if the call returns one day.
+ */
 static void AopStopPollThread(PAOP_DEVICE_CONTEXT Dev)
 {
     InterlockedExchange(&Dev->Stopping, 1);
     if (Dev->PollThread) {
+        LARGE_INTEGER round;
+        LONG call, before = 0;
+
+        round.QuadPart = -(LONGLONG)AOP_POLL_STOP_ROUND_MS * 10000LL;
         KeSetEvent(&Dev->StopEvent, IO_NO_INCREMENT, FALSE);
-        KeWaitForSingleObject(Dev->PollThread, Executive, KernelMode, FALSE, NULL);
+        while (KeWaitForSingleObject(Dev->PollThread, Executive, KernelMode, FALSE, &round) !=
+               STATUS_SUCCESS) {
+            call = InterlockedCompareExchange(&Dev->PollCall, 0, 0);
+            if (call != 0 && call == before &&
+                InterlockedCompareExchange(&Dev->PollCall, AOP_POLL_LOST, call) == call) {
+                WdfObjectReference(Dev->Device);
+                ObReferenceObject(WdfDriverWdmGetDriverObject(WdfGetDriver()));
+                DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_ERROR_LEVEL,
+                           "AppleAopSensors: a call to AppleAopAudio does not return\n");
+                break;
+            }
+            before = call;
+        }
         ObDereferenceObject(Dev->PollThread);
         Dev->PollThread = NULL;
     }
