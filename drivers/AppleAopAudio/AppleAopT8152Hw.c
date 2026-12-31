@@ -4885,6 +4885,7 @@ static HANDLE T8152HandoverNewKey(BOOLEAN Fault)
     if (key != NULL && Fault &&
         !NT_SUCCESS(AppleHandoverKeyWrite(key, T8152_HANDOVER_FAULT, REG_DWORD, &one,
                                           sizeof(one)))) {
+        (VOID)ZwDeleteKey(key);
         ZwClose(key);
         return NULL;
     }
@@ -5005,34 +5006,39 @@ static VOID T8152HandoverFill(PNTASI_AOP_T8152_STATE State, struct ntasi_aop_han
 static VOID T8152HandoverSave(PNTASI_AOP_T8152_STATE State)
 {
     DECLARE_CONST_UNICODE_STRING(pauseName, L"HandoverPause");
-    struct ntasi_aop_handover_record *r;
+    struct ntasi_aop_handover_record *r = NULL;
     struct ntasi_aop_sleep_inputs in;
     ULONG pause = (ULONG)NTASI_AOP_SLEEP_NOTHING;
-    WDFKEY params;
+    BOOLEAN fault = (State->DmaLock != NULL) ? T8152SpeakerFaultLatched(State) : FALSE;
+    BOOLEAN canHandover = (State->AopBooted && State->AudioServiceFound &&
+                           State->Prof.SleepInS2idle) ? TRUE : FALSE;
+    WDFKEY params = NULL;
     HANDLE key;
 
-    if (!State->AopBooted)
+    if (!fault && !canHandover)
         return;
-    params = T8152ParametersKey();
-    key = T8152HandoverNewKey(T8152SpeakerFaultLatched(State));
-    r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
-                                                            NTASI_T8152_POOL_TAG);
-    if (key != NULL && r != NULL && State->Prof.SleepInS2idle) {
-        WdfWaitLockAcquire(State->CtrlLock, NULL);
-        T8152SleepInputs(State, &in);
-        if (in.booted && in.streams_idle && in.amps_idle)
-            pause = (ULONG)ntasi_aop_sleep_enter(&State->Sleep, T8152SleepStartedMask(State),
-                                                 &kT8152SleepOps, State);
-        if (pause == (ULONG)NTASI_AOP_SLEEP_OK)
-            T8152HandoverFill(State, r);
-        WdfWaitLockRelease(State->CtrlLock);
+    key = T8152HandoverNewKey(fault);
+    if (key != NULL && canHandover) {
+        params = T8152ParametersKey();
+        r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
+                                                                NTASI_T8152_POOL_TAG);
+        if (r != NULL) {
+            WdfWaitLockAcquire(State->CtrlLock, NULL);
+            T8152SleepInputs(State, &in);
+            if (in.booted && in.streams_idle && in.amps_idle)
+                pause = (ULONG)ntasi_aop_sleep_enter(&State->Sleep, T8152SleepStartedMask(State),
+                                                     &kT8152SleepOps, State);
+            if (pause == (ULONG)NTASI_AOP_SLEEP_OK)
+                T8152HandoverFill(State, r);
+            WdfWaitLockRelease(State->CtrlLock);
 
-        if (pause == (ULONG)NTASI_AOP_SLEEP_OK) {
-            ntasi_aop_handover_seal(r);
-            (VOID)AppleHandoverKeyWrite(key, T8152_HANDOVER_RECORD, REG_BINARY, r,
-                                        (ULONG)sizeof(*r));
+            if (pause == (ULONG)NTASI_AOP_SLEEP_OK) {
+                ntasi_aop_handover_seal(r);
+                (VOID)AppleHandoverKeyWrite(key, T8152_HANDOVER_RECORD, REG_BINARY, r,
+                                            (ULONG)sizeof(*r));
+            }
+            T8152HandoverReport(params, &pauseName, pause);
         }
-        T8152HandoverReport(params, &pauseName, pause);
     }
     if (r != NULL)
         ExFreePoolWithTag(r, NTASI_T8152_POOL_TAG);
@@ -5173,7 +5179,7 @@ static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE S
         result = ntasi_aop_handover_plan(run, have ? r : NULL, length, &place);
         /* H3: the AOP ran when the record was written and is halted now, so it lost its power
          * since. This image may still be the one that started it then. */
-        if (have && result == NTASI_AOP_HANDOVER_BOOT)
+        if (ours && have && result == NTASI_AOP_HANDOVER_BOOT)
             g_T8152AopStartedOnce = FALSE;
         if (!gone && result == NTASI_AOP_HANDOVER_TAKE)
             result = NTASI_AOP_HANDOVER_KEPT;

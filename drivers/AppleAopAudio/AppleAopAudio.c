@@ -788,6 +788,13 @@ VOID AppleAopEvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t Outpu
             status = STATUS_NOT_SUPPORTED;
             break;
         }
+        /* Failed T8152 start stays loaded for status telemetry without a broker
+         * control device: reject PnP sensor probes immediately so AppleAopSensors
+         * does not hold a PnP handle across live replacement. */
+        if (adapter->IsT8152 && adapter->T8152 != NULL && !adapter->T8152->CircuitsCreated) {
+            status = STATUS_DEVICE_NOT_READY;
+            break;
+        }
         if (OutputLength < sizeof(*info)) {
             status = STATUS_BUFFER_TOO_SMALL;
             break;

@@ -205,6 +205,8 @@ typedef struct _AOP_DEVICE_CONTEXT {
     BOOLEAN         UseAopBroker;
     HANDLE          BrokerHandle;
     BOOLEAN         BrokerOpen;
+    BOOLEAN         BrokerIsFallback;    /* opened via GUID_DEVINTERFACE_APPLE_AOP_AUDIO */
+    BOOLEAN         BrokerControlSeen;   /* \Device\AppleAopBroker has succeeded once */
     volatile LONG   PollCall;      /* the call to AppleAopAudio in progress, 0 outside of one */
     LONG            PollCallCount; /* number of the last call, only for the poll thread */
     NTASI_AOP_SENSOR_EPIC_REQ  BrokerEpicReq;
@@ -252,11 +254,14 @@ typedef struct _AOP_DEVICE_CONTEXT {
 
     /* devmotion6 fastpath ring */
     AOP_DMA_ALLOC   DmRing;
+    uint64_t        DmOpenIova;    /* ring DVA bound by DmClientId */
+    size_t          DmOpenSize;    /* ring size bound by DmClientId */
     uint32_t        DmPayloadLen;
     uint32_t        DmStride;
     uint64_t        DmLastTs;
     BOOLEAN         DmOpened;
     uint64_t        DmClientId;    /* of the open client, or the last one */
+    BOOLEAN         SensorsActive; /* periodic sensors configured and not yet quieted */
 
     /* Calibration data from live ADT & optional ALS file */
     AOP_CAL_BLOB    AccelCal[3];
@@ -1472,6 +1477,7 @@ static void AopBrokerClose(PAOP_DEVICE_CONTEXT Dev)
 
     Dev->BrokerHandle = NULL;
     Dev->BrokerOpen = FALSE;
+    Dev->BrokerIsFallback = FALSE;
     if (handle != NULL) {
         AopBrokerEnter(Dev);
         (void)ZwClose(handle);
@@ -1530,9 +1536,13 @@ static NTSTATUS AopBrokerOpen(PAOP_DEVICE_CONTEXT Dev)
     /* Prefer the non-power-managed control device (\Device\AppleAopBroker) so
      * D0Exit/removal never blocks on AppleAopAudio's power-managed queue. */
     status = AopBrokerOpenByName(Dev, &devName);
-    if (status != STATUS_OBJECT_NAME_NOT_FOUND) {
-        if (!NT_SUCCESS(status))
-            Dev->Live.LastError = (uint32_t)status;
+    if (NT_SUCCESS(status)) {
+        Dev->BrokerIsFallback = FALSE;
+        Dev->BrokerControlSeen = TRUE;
+        return STATUS_SUCCESS;
+    }
+    if (status != STATUS_OBJECT_NAME_NOT_FOUND || Dev->BrokerControlSeen) {
+        Dev->Live.LastError = (uint32_t)status;
         return status;
     }
 
@@ -1544,8 +1554,10 @@ static NTSTATUS AopBrokerOpen(PAOP_DEVICE_CONTEXT Dev)
         RtlInitUnicodeString(&ifaceName, ifaceList);
         status = AopBrokerOpenByName(Dev, &ifaceName);
         ExFreePool(ifaceList);
-        if (NT_SUCCESS(status))
+        if (NT_SUCCESS(status)) {
+            Dev->BrokerIsFallback = TRUE;
             return STATUS_SUCCESS;
+        }
     } else if (ifaceList != NULL) {
         ExFreePool(ifaceList);
     }
@@ -1820,6 +1832,20 @@ static void AopConfigureAllSensors(PAOP_DEVICE_CONTEXT Dev)
                 Dev->DmPayloadLen = plen;
                 Dev->DmStride = (plen + 75u) & ~63u;
                 (void)AopSetPropU32(Dev, se, 61u, 1u);
+                if (Dev->DmOpened &&
+                    (Dev->DmOpenIova != Dev->DmRing.Iova || Dev->DmOpenSize != Dev->DmRing.Size)) {
+                    uint8_t closeBody[12];
+                    (void)AopSetPropU32(Dev, se, 0u, 0u);
+                    PutLe32(closeBody + 0u, 0u);
+                    PutLe64(closeBody + 4u, Dev->DmClientId);
+                    if (AopSendEpicV4Sync(Dev, se->Ep, se->Chan, AOP_EPIC_SUB_CLIENT_CLOSE,
+                                          closeBody, sizeof(closeBody), 0u, 250u) &&
+                        Dev->ReplyRc == 0u) {
+                        Dev->DmOpened = FALSE;
+                        Dev->DmOpenIova = 0ULL;
+                        Dev->DmOpenSize = 0u;
+                    }
+                }
                 RtlZeroMemory(openBody, sizeof(openBody));
                 PutLe64(openBody + 4u, Dev->DmClientId + 1ULL);
                 PutLe64(openBody + 16u, Dev->DmRing.Iova);
@@ -1829,9 +1855,15 @@ static void AopConfigureAllSensors(PAOP_DEVICE_CONTEXT Dev)
                                       openBody, sizeof(openBody), 0u, 250u) && Dev->ReplyRc == 0u) {
                     Dev->DmOpened = TRUE;
                     Dev->DmClientId++;
+                    Dev->DmOpenIova = Dev->DmRing.Iova;
+                    Dev->DmOpenSize = Dev->DmRing.Size;
+                    Dev->DmLastTs = 0ULL;
                 }
-                /* Refused with the last client still open: that one goes on. */
-                if (Dev->DmOpened)
+                /* Refused with the last client still open: that one goes on
+                 * only if its bound ring still matches the current DmRing. */
+                if (Dev->DmOpened &&
+                    Dev->DmOpenIova == Dev->DmRing.Iova &&
+                    Dev->DmOpenSize == Dev->DmRing.Size)
                     (void)AopSetPropU32(Dev, se, 0u, 50000u);
             }
         }
@@ -1857,6 +1889,8 @@ static void AopConfigureAllSensors(PAOP_DEVICE_CONTEXT Dev)
         }
         (void)AopSetPropU32(Dev, se, 0u, 200000u);
     }
+
+    Dev->SensorsActive = TRUE;
 }
 
 /* Stop the periodic reports: a zero interval ends a service's reports, and the
@@ -1866,24 +1900,42 @@ static void AopQuietSensors(PAOP_DEVICE_CONTEXT Dev)
 {
     static const char *const names[] = { "als", "als-temp", "accel", "gyro" };
     const AOP_SERVICE_ENTRY *se;
+    BOOLEAN allOk = TRUE;
+    BOOLEAN anyFound = FALSE;
     uint32_t i;
 
     for (i = 0u; i < RTL_NUMBER_OF(names); i++) {
         se = AopFindServiceByName(Dev, names[i]);
-        if (se)
-            (void)AopSetPropU32(Dev, se, 0u, 0u);
+        if (se) {
+            anyFound = TRUE;
+            if (!AopSetPropU32(Dev, se, 0u, 0u))
+                allOk = FALSE;
+        }
     }
 
-    se = AopFindServiceByName(Dev, "devmotion6");
-    if (se && Dev->DmOpened) {
-        uint8_t closeBody[12];
-        (void)AopSetPropU32(Dev, se, 0u, 0u);
-        PutLe32(closeBody + 0u, 0u);
-        PutLe64(closeBody + 4u, Dev->DmClientId);
-        if (AopSendEpicV4Sync(Dev, se->Ep, se->Chan, AOP_EPIC_SUB_CLIENT_CLOSE,
-                              closeBody, sizeof(closeBody), 0u, 250u) && Dev->ReplyRc == 0u)
-            Dev->DmOpened = FALSE;
+    if (Dev->DmOpened) {
+        se = AopFindServiceByName(Dev, "devmotion6");
+        if (se) {
+            uint8_t closeBody[12];
+            anyFound = TRUE;
+            (void)AopSetPropU32(Dev, se, 0u, 0u);
+            PutLe32(closeBody + 0u, 0u);
+            PutLe64(closeBody + 4u, Dev->DmClientId);
+            if (AopSendEpicV4Sync(Dev, se->Ep, se->Chan, AOP_EPIC_SUB_CLIENT_CLOSE,
+                                  closeBody, sizeof(closeBody), 0u, 250u) && Dev->ReplyRc == 0u) {
+                Dev->DmOpened = FALSE;
+                Dev->DmOpenIova = 0ULL;
+                Dev->DmOpenSize = 0u;
+            } else {
+                allOk = FALSE;
+            }
+        } else {
+            allOk = FALSE;
+        }
     }
+
+    if (allOk && anyFound && !Dev->DmOpened)
+        Dev->SensorsActive = FALSE;
 }
 
 /* Wait up to Tries * 250 ms for the broker, then take over its sensor services.
@@ -1903,12 +1955,14 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
 
     Dev->Live.BootStage = 1u;
     Dev->Live.ServicesFound = 0u;
-    Dev->DmOpened = FALSE;
     WdfSpinLockAcquire(Dev->StateLock);
     Dev->Live.ServicesValid = 0u; /* stop repeating the samples from before */
     WdfSpinLockRelease(Dev->StateLock);
 
-    for (waitIter = 0u; waitIter < Tries && !InterlockedCompareExchange(&Dev->Stopping, 0, 0); waitIter++) {
+    for (waitIter = 0u;
+         waitIter < Tries && !InterlockedCompareExchange(&Dev->Stopping, 0, 0) &&
+         !InterlockedCompareExchange(&Dev->DisplayOff, 0, 0);
+         waitIter++) {
         /*
          * A broker that refuses to be opened or refuses the request is about to be deleted, and it
          * waits for this handle to go. Opened again right after the close, the new handle would
@@ -1926,6 +1980,11 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
                 ready = TRUE;
                 break;
             }
+            /* Do not hold a PnP handle on the legacy device interface while the
+             * audio driver is not ready: it can veto live replacement after a
+             * failed start. */
+            if (Dev->BrokerIsFallback)
+                break;
         }
         AopSleepMs(250u);
     }
@@ -1941,7 +2000,10 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
     /* Wait briefly for late AFK sensor endpoints to finish announcing services. */
     Dev->Live.BootStage = 3u;
     lastCount = info->ServiceCount;
-    for (waitIter = 0u; waitIter < 15u && !InterlockedCompareExchange(&Dev->Stopping, 0, 0); waitIter++) {
+    for (waitIter = 0u;
+         waitIter < 15u && !InterlockedCompareExchange(&Dev->Stopping, 0, 0) &&
+         !InterlockedCompareExchange(&Dev->DisplayOff, 0, 0);
+         waitIter++) {
         AopSleepMs(200u);
         if (!AopBrokerGetInfo(Dev, info) || info->Ready == 0u) {
             /* Gone again. BootStage stays below 4, so the poll thread retries. */
@@ -1989,6 +2051,16 @@ static void AopBootAndConfigureSensorsBroker(PAOP_DEVICE_CONTEXT Dev, uint32_t T
         else if (AopAsciiEq(se->Name, "als-temp"))   Dev->Live.ServicesFound |= AOP_SVC_BIT_ALS_TEMP;
     }
     Dev->Live.TotalServices = Dev->ServiceCount;
+
+    if (InterlockedCompareExchange(&Dev->DisplayOff, 0, 0)) {
+        /* Display turned off before configure: quiet any sensors left open
+         * across a live update instead of starting them into Modern Standby. */
+        if (Dev->DmOpened || Dev->SensorsActive)
+            AopQuietSensors(Dev);
+        AopBrokerClose(Dev);
+        ExFreePoolWithTag(info, AOP_POOL_TAG);
+        return;
+    }
 
     for (i = 0u; i < 3u; i++) {
         if ((info->SensorCalMask & (1u << i)) != 0u &&
@@ -2080,10 +2152,13 @@ static void AopForgetFirmwareState(PAOP_DEVICE_CONTEXT Dev)
     Dev->ReplyReceived = FALSE;
 
     RtlZeroMemory(&Dev->DmRing, sizeof(Dev->DmRing));
+    Dev->DmOpenIova = 0ULL;
+    Dev->DmOpenSize = 0u;
     Dev->DmPayloadLen = 0u;
     Dev->DmStride = 0u;
     Dev->DmLastTs = 0ULL;
     Dev->DmOpened = FALSE;
+    Dev->SensorsActive = FALSE;
 
     Dev->FwSegCount = 0u;
     Dev->DapfWinCount = 0u;
@@ -2278,10 +2353,13 @@ static void AopPollThreadRoutine(_In_ PVOID StartContext)
         }
         if (quiet) {
             quiet = FALSE;
-            if (dev->UseAopBroker)
+            if (dev->UseAopBroker) {
                 AopBootAndConfigureSensorsBroker(dev, 120u);
-            else if (dev->Live.BootStage == 4u)
+                if (InterlockedCompareExchange(&dev->DisplayOff, 0, 0))
+                    continue;
+            } else if (dev->Live.BootStage == 4u) {
                 AopConfigureAllSensors(dev);
+            }
         }
 
         if (dev->UseAopBroker && dev->Live.BootStage != 4u && ++idleTicks >= 100u) {
