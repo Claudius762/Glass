@@ -204,14 +204,16 @@ AneMcdmNotify(_In_ ANE_MCDM_ADAPTER *Adapter, _Inout_ ANE_SYNC_NOTIFY_CTX *Ctx)
 static VOID
 AneMcdmNotifyPreempted(_In_ ANE_MCDM_ADAPTER *Adapter, _In_ UINT NodeOrdinal, _In_ UINT FenceId)
 {
+    UINT lastCompleted = (UINT)InterlockedCompareExchange(&Adapter->LastCompletedFence, 0, 0);
+    InterlockedExchange(&Adapter->LastSubmittedFence, (LONG)lastCompleted);
+
     ANE_SYNC_NOTIFY_CTX ctx;
     RtlZeroMemory(&ctx, sizeof(ctx));
     ctx.Data.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
     ctx.Data.DmaPreempted.PreemptionFenceId = FenceId;
     ctx.Data.DmaPreempted.NodeOrdinal = NodeOrdinal;
     ctx.Data.DmaPreempted.EngineOrdinal = 0u;
-    ctx.Data.DmaPreempted.LastCompletedFenceId =
-        (UINT)InterlockedCompareExchange(&Adapter->LastCompletedFence, 0, 0);
+    ctx.Data.DmaPreempted.LastCompletedFenceId = lastCompleted;
     AneMcdmNotify(Adapter, &ctx);
 }
 
@@ -234,9 +236,9 @@ AneMcdmFinishWork(_In_ ANE_MCDM_ADAPTER *Adapter, _In_ UINT NodeOrdinal, _In_ UI
         ctx.Data.DmaCompleted.SubmissionFenceId = FenceId;
         ctx.Data.DmaCompleted.NodeOrdinal = NodeOrdinal;
         ctx.Data.DmaCompleted.EngineOrdinal = 0u;
-        AneMcdmNotify(Adapter, &ctx);
         InterlockedExchange(&Adapter->LastCompletedFence, (LONG)FenceId);
         InterlockedIncrement(&Adapter->FencesCompleted);
+        AneMcdmNotify(Adapter, &ctx);
     }
     if (report && Adapter->PreemptPending)
         AneMcdmNotifyPreempted(Adapter, Adapter->PreemptNode, Adapter->PreemptFenceId);
@@ -257,8 +259,23 @@ AneMcdmAbortWork(_In_ ANE_MCDM_ADAPTER *Adapter)
     Adapter->WorkAborted = Adapter->WorkRunning;
     Adapter->PreemptPending = FALSE;
     UINT last = (UINT)InterlockedCompareExchange(&Adapter->LastSubmittedFence, 0, 0);
+    InterlockedExchange(&Adapter->LastCompletedFence, (LONG)last);
     KeReleaseSpinLock(&Adapter->WorkLock, oldIrql);
     return last;
+}
+
+/* Serialize adapter teardown with the worker and DDI callbacks under WorkLock. */
+static VOID
+AneMcdmBeginStop(_In_ ANE_MCDM_ADAPTER *Adapter)
+{
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&Adapter->WorkLock, &oldIrql);
+    Adapter->Stopping = TRUE;
+    Adapter->Started = FALSE;
+    Adapter->WorkTail = Adapter->WorkHead;
+    Adapter->WorkAborted = Adapter->WorkRunning;
+    Adapter->PreemptPending = FALSE;
+    KeReleaseSpinLock(&Adapter->WorkLock, oldIrql);
 }
 
 static VOID
@@ -269,46 +286,53 @@ AneMcdmQueueWork(
     _In_opt_ const ANE_SUBMIT_EXEC_REQ *ExecReq)
 {
     KIRQL oldIrql;
+    BOOLEAN queued = FALSE;
     KeAcquireSpinLock(&Adapter->WorkLock, &oldIrql);
-    ULONG nextHead = (Adapter->WorkHead + 1u) % ANE_MCDM_WORK_RING_SIZE;
-    if (nextHead != Adapter->WorkTail) {
-        ANE_MCDM_WORK_ITEM *item = &Adapter->WorkRing[Adapter->WorkHead];
-        item->NodeOrdinal = NodeOrdinal;
-        item->FenceId = FenceId;
-        if (ExecReq && ExecReq->Magic == ANE_SUBMIT_MAGIC) {
-            item->HasExecReq = TRUE;
-            item->ExecReq = *ExecReq;
-        } else {
-            item->HasExecReq = FALSE;
-            RtlZeroMemory(&item->ExecReq, sizeof(item->ExecReq));
+    if (!Adapter->Stopping) {
+        ULONG nextHead = (Adapter->WorkHead + 1u) % ANE_MCDM_WORK_RING_SIZE;
+        if (nextHead != Adapter->WorkTail) {
+            ANE_MCDM_WORK_ITEM *item = &Adapter->WorkRing[Adapter->WorkHead];
+            item->NodeOrdinal = NodeOrdinal;
+            item->FenceId = FenceId;
+            if (ExecReq && ExecReq->Magic == ANE_SUBMIT_MAGIC) {
+                item->HasExecReq = TRUE;
+                item->ExecReq = *ExecReq;
+            } else {
+                item->HasExecReq = FALSE;
+                RtlZeroMemory(&item->ExecReq, sizeof(item->ExecReq));
+            }
+            Adapter->WorkHead = nextHead;
+            InterlockedExchange(&Adapter->LastSubmittedFence, (LONG)FenceId);
+            InterlockedIncrement(&Adapter->FencesSubmitted);
+            queued = TRUE;
         }
-        Adapter->WorkHead = nextHead;
-        InterlockedExchange(&Adapter->LastSubmittedFence, (LONG)FenceId);
-        InterlockedIncrement(&Adapter->FencesSubmitted);
     }
     KeReleaseSpinLock(&Adapter->WorkLock, oldIrql);
-    KeSetEvent(&Adapter->WorkEvent, IO_NO_INCREMENT, FALSE);
+    if (queued)
+        KeSetEvent(&Adapter->WorkEvent, IO_NO_INCREMENT, FALSE);
 }
 
 static VOID
 AneMcdmWorkerThread(_In_ PVOID StartContext)
 {
     ANE_MCDM_ADAPTER *a = (ANE_MCDM_ADAPTER *)StartContext;
-    PVOID waitObjs[2] = { &a->WorkEvent, &a->StopEvent };
+    PVOID waitObjs[2] = { &a->StopEvent, &a->WorkEvent };
 
     for (;;) {
         NTSTATUS wt = KeWaitForMultipleObjects(2u, waitObjs, WaitAny, Executive,
                                                KernelMode, FALSE, NULL, NULL);
-        if (wt == STATUS_WAIT_1)
+        if (wt == STATUS_WAIT_0)
             break;
 
+        BOOLEAN stopping = FALSE;
         for (;;) {
             ANE_MCDM_WORK_ITEM item;
             BOOLEAN haveItem = FALSE;
             KIRQL oldIrql;
 
             KeAcquireSpinLock(&a->WorkLock, &oldIrql);
-            if (a->WorkTail != a->WorkHead) {
+            stopping = a->Stopping;
+            if (!stopping && a->WorkTail != a->WorkHead) {
                 item = a->WorkRing[a->WorkTail];
                 a->WorkTail = (a->WorkTail + 1u) % ANE_MCDM_WORK_RING_SIZE;
                 a->WorkRunning = TRUE;
@@ -316,10 +340,10 @@ AneMcdmWorkerThread(_In_ PVOID StartContext)
             }
             KeReleaseSpinLock(&a->WorkLock, oldIrql);
 
-            if (!haveItem)
+            if (stopping || !haveItem)
                 break;
 
-            if (item.HasExecReq && a->Hw && !a->Stopping) {
+            if (item.HasExecReq && a->Hw) {
                 /* Run genuine Apple H17 ANE hardware inference while WDDM Node 0 fence is in flight. */
                 (VOID)AneHwExecuteExisting(
                     a->Hw,
@@ -331,7 +355,7 @@ AneMcdmWorkerThread(_In_ PVOID StartContext)
             AneMcdmFinishWork(a, item.NodeOrdinal, item.FenceId);
         }
 
-        if (a->Stopping)
+        if (stopping)
             break;
     }
 
@@ -458,14 +482,22 @@ AneDdiStartDevice(
     *NumberOfChildren = 0u;
 
     /* Start completion worker thread before VidMm/VidSch begins submitting paging fences */
-    a->Stopping = FALSE;
+    {
+        KIRQL oldIrql;
+        KeAcquireSpinLock(&a->WorkLock, &oldIrql);
+        a->Started = FALSE;
+        a->Stopping = FALSE;
+        a->WorkHead = 0u;
+        a->WorkTail = 0u;
+        a->WorkRunning = FALSE;
+        a->WorkAborted = FALSE;
+        a->PreemptPending = FALSE;
+        InterlockedExchange(&a->LastSubmittedFence, 0);
+        InterlockedExchange(&a->LastCompletedFence, 0);
+        KeReleaseSpinLock(&a->WorkLock, oldIrql);
+    }
     KeClearEvent(&a->StopEvent);
     KeClearEvent(&a->WorkEvent);
-    a->WorkHead = 0u;
-    a->WorkTail = 0u;
-    a->WorkRunning = FALSE;
-    a->WorkAborted = FALSE;
-    a->PreemptPending = FALSE;
 
     HANDLE threadHandle = NULL;
     NTSTATUS st = PsCreateSystemThread(&threadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
@@ -478,6 +510,7 @@ AneDdiStartDevice(
                                    (PVOID *)&a->WorkerThread, NULL);
     ZwClose(threadHandle);
     if (!NT_SUCCESS(st)) {
+        AneMcdmBeginStop(a);
         KeSetEvent(&a->StopEvent, IO_NO_INCREMENT, FALSE);
         AneDiagNote(a, 22u, st);
         return st;
@@ -515,7 +548,12 @@ AneDdiStartDevice(
         AneDiagWriteDword(&a->ServiceRegPath, L"PeerStartStatus", (ULONG)pst);
     }
 
-    a->Started = TRUE;
+    {
+        KIRQL oldIrql;
+        KeAcquireSpinLock(&a->WorkLock, &oldIrql);
+        a->Started = TRUE;
+        KeReleaseSpinLock(&a->WorkLock, oldIrql);
+    }
     AneDiagNote(a, 29u, STATUS_SUCCESS);
     return STATUS_SUCCESS;
 }
@@ -526,6 +564,14 @@ AneDdiStopDevice(_In_ PVOID MiniportDeviceContext)
     ANE_MCDM_ADAPTER *a = (ANE_MCDM_ADAPTER *)MiniportDeviceContext;
     if (!a)
         return STATUS_SUCCESS;
+
+    /*
+     * Serialize stop with the worker under WorkLock before cancelling any
+     * in-flight RepeatCount burst or revoking the ISP peer: no further work
+     * is dequeued, and an aborted burst cannot report a fence.
+     */
+    AneMcdmBeginStop(a);
+    KeSetEvent(&a->StopEvent, IO_NO_INCREMENT, FALSE);
 
     /* The ISP lets go of its endpoint while this engine is still up. */
     if (a->Hw) {
@@ -538,9 +584,6 @@ AneDdiStopDevice(_In_ PVOID MiniportDeviceContext)
         AneHwPeerStop(a->Hw);
     }
 
-    a->Stopping = TRUE;
-    a->Started = FALSE;
-    KeSetEvent(&a->StopEvent, IO_NO_INCREMENT, FALSE);
     if (a->WorkerThread) {
         KeWaitForSingleObject(a->WorkerThread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(a->WorkerThread);
@@ -1410,13 +1453,15 @@ AneDdiPreemptCommand(_In_ CONST HANDLE hAdapter,
     KIRQL oldIrql;
     KeAcquireSpinLock(&a->WorkLock, &oldIrql);
     a->WorkTail = a->WorkHead;
-    if (a->WorkRunning && !a->WorkAborted) {
-        a->PreemptNode = pPreemptCommand->NodeOrdinal;
-        a->PreemptFenceId = pPreemptCommand->PreemptionFenceId;
-        a->PreemptPending = TRUE;
-    } else {
-        AneMcdmNotifyPreempted(a, pPreemptCommand->NodeOrdinal,
-                               pPreemptCommand->PreemptionFenceId);
+    if (a->Started && !a->Stopping) {
+        if (a->WorkRunning && !a->WorkAborted) {
+            a->PreemptNode = pPreemptCommand->NodeOrdinal;
+            a->PreemptFenceId = pPreemptCommand->PreemptionFenceId;
+            a->PreemptPending = TRUE;
+        } else {
+            AneMcdmNotifyPreempted(a, pPreemptCommand->NodeOrdinal,
+                                   pPreemptCommand->PreemptionFenceId);
+        }
     }
     KeReleaseSpinLock(&a->WorkLock, oldIrql);
     return STATUS_SUCCESS;

@@ -34,8 +34,9 @@ cut_fn() {
 "$out/Idle"
 
 for f in AneSyncNotifyCallback AneMcdmNotify AneMcdmNotifyPreempted AneMcdmFinishWork \
-         AneMcdmAbortWork AneMcdmQueueWork AneMcdmWorkerThread AneDdiPreemptCommand \
-         AneDdiResetEngine AneDdiResetFromTimeout; do
+         AneMcdmAbortWork AneMcdmBeginStop AneMcdmQueueWork AneMcdmWorkerThread \
+         AneDdiPreemptCommand AneDdiQueryCurrentFence AneDdiResetEngine \
+         AneDdiResetFromTimeout; do
     cut_fn $f AppleAneMcdm.c
 done > "$out/fence.inc"
 
