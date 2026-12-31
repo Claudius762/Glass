@@ -205,7 +205,15 @@ AppleSmcClientCallIrp(
             timeout.QuadPart = -10000LL * (LONGLONG)TimeoutMs;
             if (KeWaitForSingleObject(&evt, Executive, KernelMode, FALSE,
                                       &timeout) == STATUS_TIMEOUT) {
-                IoCancelIrp(irp);
+                KIRQL irql;
+
+                /* The APC that frees the IRP sets the event as well.  It
+                 * cannot run at APC_LEVEL, so while the event is clear the
+                 * IRP is still there. */
+                KeRaiseIrql(APC_LEVEL, &irql);
+                if (KeReadStateEvent(&evt) == 0)
+                    IoCancelIrp(irp);
+                KeLowerIrql(irql);
                 (VOID)KeWaitForSingleObject(&evt, Executive, KernelMode,
                                             FALSE, NULL);
             }
