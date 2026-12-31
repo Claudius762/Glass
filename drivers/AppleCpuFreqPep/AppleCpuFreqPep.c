@@ -1477,20 +1477,36 @@ PepProcessorNotify(PEPHANDLE Handle, ULONG Notification, PVOID Data)
 
 /* -- Passive-level SMC thermal protection thread --------------------------- */
 
+/* One pass of the thermal thread over the SMC. */
+typedef struct _APPLE_PEP_SMC_CTX {
+    PFILE_OBJECT FileObj;
+    PDEVICE_OBJECT DevObj;
+    BOOLEAN NoAnswer; /* a request ran out of time: ask nothing more in this pass */
+} APPLE_PEP_SMC_CTX;
+
+/* While AppleSmcGpio stops (a driver update, for example) a request can stay
+ * without an answer.  This thread sets the thermal limits, so it gives a
+ * request a limited time, and gives that time only once in a pass. */
 static NTSTATUS
 SmcDiagCall(
-    PFILE_OBJECT FileObj,
-    PDEVICE_OBJECT DevObj,
+    APPLE_PEP_SMC_CTX *Smc,
     const APPLE_SMCGPIO_DIAG_IN *InBuf,
     APPLE_SMCGPIO_DIAG_OUT *OutBuf)
 {
-    return AppleSmcClientCallIrp(DevObj, FileObj, InBuf, OutBuf, 0u);
+    NTSTATUS status;
+
+    if (Smc->NoAnswer)
+        return STATUS_CANCELLED;
+    status = AppleSmcClientCallIrp(Smc->DevObj, Smc->FileObj, InBuf, OutBuf,
+                                   APPLE_SMC_CLIENT_IOCTL_TIMEOUT_MS);
+    if (status == STATUS_CANCELLED)
+        Smc->NoAnswer = TRUE;
+    return status;
 }
 
 static BOOLEAN
 SmcReadTempDeciC(
-    PFILE_OBJECT FileObj,
-    PDEVICE_OBJECT DevObj,
+    APPLE_PEP_SMC_CTX *Smc,
     const char Key[4],
     int32_t *OutDeciC)
 {
@@ -1505,7 +1521,7 @@ SmcReadTempDeciC(
     RtlCopyMemory(inBuf.Key, Key, 4u);
     inBuf.Size = 4u;
 
-    status = SmcDiagCall(FileObj, DevObj, &inBuf, &outBuf);
+    status = SmcDiagCall(Smc, &inBuf, &outBuf);
     if (!NT_SUCCESS(status) || outBuf.Size < 4u)
         return FALSE;
 
@@ -1519,14 +1535,13 @@ SmcReadTempDeciC(
 /* Read an IEEE-754 float Watt SMC key (e.g. PSTR/PPSM) as integer milliwatts. */
 static BOOLEAN
 SmcReadPowerMw(
-    PFILE_OBJECT FileObj,
-    PDEVICE_OBJECT DevObj,
+    APPLE_PEP_SMC_CTX *Smc,
     const char Key[4],
     ULONG *OutMw)
 {
     int32_t deciWatts = 0;
 
-    if (!SmcReadTempDeciC(FileObj, DevObj, Key, &deciWatts))
+    if (!SmcReadTempDeciC(Smc, Key, &deciWatts))
         return FALSE;
     if (deciWatts < 0)
         deciWatts = 0;
@@ -1534,18 +1549,13 @@ SmcReadPowerMw(
     return TRUE;
 }
 
-typedef struct _APPLE_PEP_SMC_CTX {
-    PFILE_OBJECT FileObj;
-    PDEVICE_OBJECT DevObj;
-} APPLE_PEP_SMC_CTX;
-
 /* Probe whether an SMC temperature key exists as a 4-byte IEEE-754 float on
  * the running firmware (without discarding powered-off GPU sensors that read
  * 0 C at idle). Falls back to READ_KEY if GET_KEY_INFO is unsupported. */
 static bool
 SmcKeyExistsCb(const char Key[4], void *Ctx)
 {
-    const APPLE_PEP_SMC_CTX *smc = (const APPLE_PEP_SMC_CTX *)Ctx;
+    APPLE_PEP_SMC_CTX *smc = (APPLE_PEP_SMC_CTX *)Ctx;
     APPLE_SMCGPIO_DIAG_IN inBuf;
     APPLE_SMCGPIO_DIAG_OUT outBuf;
     NTSTATUS status;
@@ -1560,7 +1570,7 @@ SmcKeyExistsCb(const char Key[4], void *Ctx)
     inBuf.Function = APPLE_SMCGPIO_DIAG_GET_KEY_INFO;
     RtlCopyMemory(inBuf.Key, Key, 4u);
 
-    status = SmcDiagCall(smc->FileObj, smc->DevObj, &inBuf, &outBuf);
+    status = SmcDiagCall(smc, &inBuf, &outBuf);
     if (NT_SUCCESS(status)) {
         /* Note: AppleSmcGpio populates outBuf.SessionUp before calling
          * EnsureSession(), so on the first call that brings SMC up it can be 0
@@ -1582,7 +1592,7 @@ SmcKeyExistsCb(const char Key[4], void *Ctx)
         inBuf.Function = APPLE_SMCGPIO_DIAG_READ_KEY;
         RtlCopyMemory(inBuf.Key, Key, 4u);
         inBuf.Size = 4u;
-        status = SmcDiagCall(smc->FileObj, smc->DevObj, &inBuf, &outBuf);
+        status = SmcDiagCall(smc, &inBuf, &outBuf);
         if (!NT_SUCCESS(status) || outBuf.Size < 4u)
             return false;
         bits = (uint32_t)outBuf.Data[0] |
@@ -1599,13 +1609,13 @@ SmcKeyExistsCb(const char Key[4], void *Ctx)
 static bool
 SmcKeyReadCb(const char Key[4], int32_t *OutDeciC, void *Ctx)
 {
-    const APPLE_PEP_SMC_CTX *smc = (const APPLE_PEP_SMC_CTX *)Ctx;
+    APPLE_PEP_SMC_CTX *smc = (APPLE_PEP_SMC_CTX *)Ctx;
 
     if (smc == NULL || smc->FileObj == NULL || smc->DevObj == NULL ||
         InterlockedCompareExchange(&gSystemSuspended, 0, 0) != 0) {
         return false;
     }
-    return SmcReadTempDeciC(smc->FileObj, smc->DevObj, Key, OutDeciC) ? true : false;
+    return SmcReadTempDeciC(smc, Key, OutDeciC) ? true : false;
 }
 
 static VOID
@@ -1714,9 +1724,12 @@ ThermalMonitorThread(PVOID Context)
                 APPLE_PEP_SMC_CTX smcCtx;
                 smcCtx.FileObj = smc.FileObject;
                 smcCtx.DevObj = smc.DeviceObject;
+                smcCtx.NoAnswer = FALSE;
                 haveValidDie = FALSE;
+                /* A probe that was cut short may miss sensors: probe again. */
                 if (AppleCpuFreqThermalProbeKeys(gProfile, SmcKeyExistsCb,
-                                                 &smcCtx, &sensorSet)) {
+                                                 &smcCtx, &sensorSet) &&
+                    !smcCtx.NoAnswer) {
                     ThermalTraceProbe(&sensorSet);
                     InterlockedExchange(&gSmcConnected, 1);
                 } else {
@@ -1736,6 +1749,7 @@ ThermalMonitorThread(PVOID Context)
 
             smcCtx.FileObj = smc.FileObject;
             smcCtx.DevObj = smc.DeviceObject;
+            smcCtx.NoAnswer = FALSE;
             pollOk = AppleCpuFreqThermalPollSensors(&sensorSet, SmcKeyReadCb,
                                                     &smcCtx, &sample) ? TRUE : FALSE;
 
@@ -1759,6 +1773,13 @@ ThermalMonitorThread(PVOID Context)
                                       : gThermal.LastSkinDeciC;
                 BOOLEAN changed = FALSE;
 
+                /* The hottest sensor may be one that was not read. */
+                if (smcCtx.NoAnswer) {
+                    if (effDie < gThermal.LastDieDeciC)
+                        effDie = gThermal.LastDieDeciC;
+                    if (effSkin < gThermal.LastSkinDeciC)
+                        effSkin = gThermal.LastSkinDeciC;
+                }
                 if (sample.DieValidCount > 0u) {
                     haveValidDie = TRUE;
                     InterlockedExchange(&gDieDeciC, sample.MaxDieDeciC);
@@ -1798,8 +1819,8 @@ ThermalMonitorThread(PVOID Context)
                 if (InterlockedCompareExchange(&gSystemSuspended, 0, 0) == 0) {
                     ULONG pkgMw = 0u;
                     BOOLEAN lpmOn = (InterlockedCompareExchange(&gLowPowerActive, 0, 0) != 0);
-                    if (SmcReadPowerMw(smc.FileObject, smc.DeviceObject, "PPSM", &pkgMw) ||
-                        SmcReadPowerMw(smc.FileObject, smc.DeviceObject, "PSTR", &pkgMw)) {
+                    if (SmcReadPowerMw(&smcCtx, "PPSM", &pkgMw) ||
+                        SmcReadPowerMw(&smcCtx, "PSTR", &pkgMw)) {
                         InterlockedExchange(&gLowPowerPkgMw, (LONG)pkgMw);
                     }
                     if (lpmOn && gLowPowerTargetMw > 0u && pkgMw > 0u) {
