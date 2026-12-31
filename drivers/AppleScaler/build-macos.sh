@@ -42,7 +42,7 @@ includes=(
 )
 flags=(
     --target=aarch64-pc-windows-msvc /nologo /c /O2 /Z7 /W4 /WX /kernel /GS-
-    /guard:cf /Zl /clang:-mgeneral-regs-only
+    /guard:cf /Zl /clang:-mgeneral-regs-only /clang:-mstrict-align
     /clang:-Wno-unknown-pragmas
     /clang:-Wno-ignored-attributes
     /clang:-Wno-nonportable-include-path
