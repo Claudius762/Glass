@@ -22,6 +22,7 @@
 #include "aurora_gpu_bridge.h"
 #include "triton_log.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -107,10 +108,11 @@ tritonBridgeResourceTls(void)
 int
 tritonBridgeRuntimeDeviceRequested(void)
 {
-    char value[2] = {0};
-    DWORD length = GetEnvironmentVariableA(
-        "HONEYKRISP_RT_DEVICE", value, (DWORD)sizeof(value));
-    return length != 0 && value[0] != '\0' && value[0] != '0';
+    /* The UCRT table, as in Mesa: the gate keeps the variable out of the Win32
+     * block, which child processes inherit. */
+    const char *value = getenv("HONEYKRISP_RT_DEVICE");
+
+    return value != NULL && value[0] != '\0' && value[0] != '0';
 }
 
 int

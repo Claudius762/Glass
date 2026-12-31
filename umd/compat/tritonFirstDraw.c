@@ -522,12 +522,13 @@ tritonFdLatchDecide(PINIT_ONCE once, PVOID param, PVOID *ctx)
 }
 
 /* ---- the shared admit tail's environment views --------------------------
- * HONEYKRISP_RT_DEVICE=1 in both views, before the backend loads: the Win32
- * block (read by tritonBridgeRuntimeDeviceRequested and by DXVK) and the
- * shared UCRT table (read by a getenv() in the Vulkan driver, which chooses
- * its runtime-device bridge by it; SetEnvironmentVariable does not refresh
- * the table once it has been filled). tritonFdEnvApply() drives these; the
- * reads here are only that tail's read-back, never an admission input. */
+ * HONEYKRISP_RT_DEVICE=1 in the shared UCRT table only, before the backend
+ * loads: tritonBridgeRuntimeDeviceRequested and the Vulkan driver, which
+ * chooses its runtime-device bridge by it, read it with getenv(). It must not
+ * stay in the Win32 block: a child process inherits that, and a Vulkan game
+ * started from Explorer would then look for a bridge it does not have.
+ * tritonFdEnvApply() drives these; the reads here are only that tail's
+ * read-back, never an admission input. */
 struct fd_env_seen {
     char win32;   /* first character the Win32 block read, '-' if none */
     char crt[4];  /* what getenv returned, "-" if NULL */
@@ -546,15 +547,16 @@ tritonFdEnvReadsOne(void *ctx)
     seen->win32 = n == 1u ? mode[0] : '-';
     (void)_snprintf_s(seen->crt, sizeof(seen->crt), _TRUNCATE, "%s",
                       crt != NULL ? crt : "-");
-    return n == 1u && mode[0] == '1' && crt != NULL && strcmp(crt, "1") == 0;
+    return n == 0u && crt != NULL && strcmp(crt, "1") == 0;
 }
 
 static void
 tritonFdEnvSetOne(void *ctx)
 {
     (void)ctx;
-    (void)SetEnvironmentVariableA(FD_ENV, "1");
+    /* _putenv_s writes both views. */
     (void)_putenv_s(FD_ENV, "1");
+    (void)SetEnvironmentVariableA(FD_ENV, NULL);
 }
 
 static void
@@ -665,8 +667,8 @@ tritonFirstDrawGate(void)
               AGXW_AGREE_GEARS_IMAGE;
     else
         who = "AgxwFirstDrawAll";
-    /* The tail shared by all admissions: FD_ENV=1 in both views, read back;
-     * written once per process. */
+    /* The tail shared by all admissions: FD_ENV=1 in the UCRT table, read
+     * back; written once per process. */
     memset(&seen, 0, sizeof(seen));
     env = tritonFdEnvApply(&ops, InterlockedCompareExchange(&g_fd_env_set,
                                                             0, 0) != 0);
@@ -679,7 +681,7 @@ tritonFirstDrawGate(void)
         return 0;
     }
     InterlockedExchange(&g_fd_env_set, 1);
-    tritonFdLog("gate: allow, driver key %s (switch 0x%08x); %s %s win32=1 "
+    tritonFdLog("gate: allow, driver key %s (switch 0x%08x); %s %s win32=- "
                 "crt=1", who, AGXW_AGREE_SWITCH_ON, FD_ENV,
                 env == TRITON_FD_ENV_KEPT ? "kept (set earlier by this DLL)"
                                           : "set");
