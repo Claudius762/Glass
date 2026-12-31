@@ -18,6 +18,7 @@
 #include <windows.h>
 #include <initguid.h>
 #include <io.h>
+#include <math.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -423,13 +424,36 @@ static BYTE *Average(IMFSourceReader *reader, UINT32 w, UINT32 h, int skip, int 
     return mean;
 }
 
+/* After a start the camera looks for its exposure for some seconds. The comparisons below need a picture that stands still. */
+static void Settle(IMFSourceReader *reader, UINT32 w, UINT32 h)
+{
+    double before = -1000, now = 0;
+    int still = 0, blocks = 0;
+
+    while (still < 2 && blocks < 20) {
+        BYTE *mean = Average(reader, w, h, 7, 3, nullptr);
+        double sum = 0;
+
+        if (!mean)
+            return;
+        for (size_t b = 0; b < (size_t)w * h; b++)
+            sum += mean[b];
+        free(mean);
+        now = sum / ((double)w * h);
+        still = fabs(now - before) < .5 ? still + 1 : 0;
+        before = now;
+        blocks++;
+    }
+    Say("      brightness %.1f after %d pictures%s", now, blocks * 10, still < 2 ? ", STILL CHANGING" : "");
+}
+
 static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
 {
     const UINT32 w = 1920, h = 1080;
     const CameraWindowSetting full = { 0, 0, kOne, 0 }, middle = { kOne / 4, kOne / 4, kOne / 2, 0 };
     CameraWindowSetting now = {};
     ULONGLONG flags = 0;
-    double noisy = 0, quiet = 0, same = 0, other = 0;
+    double noisy = 0, quiet = 0, same = 0, other = 0, moved = 0;
     HRESULT hr = E_FAIL;
 
     Step(25, "start for the effects");
@@ -453,6 +477,9 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
     if (!Check(SUCCEEDED(hr), "NV12 1920x1080 at 30 for the effects: 0x%08lx", (unsigned long)hr))
         return;
 
+    Step(25, "brightness for the effects");
+    Settle(reader, w, h);
+
     Step(25, "noise filter");
     hr = Set(source, kPropertyVideoTemporalDenoising, kDenoisingOff, nullptr);
     Check(SUCCEEDED(hr), "noise filter off: %s", At(hr));
@@ -471,7 +498,15 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
     hr = Set(source, kPropertyDigitalWindow, kWindowManual, &middle);
     Check(SUCCEEDED(hr), "window on the middle: %s", At(hr));
     BYTE *closer = Average(reader, w, h, 15, 5, nullptr);
-    if (clean && closer) {
+    /* The whole view once more: the enlarged one is compared with the mean of before and after. */
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &full);
+    BYTE *again = Average(reader, w, h, 15, 5, nullptr);
+    if (Check(SUCCEEDED(hr) && clean && closer && again, "pictures before, in and after the window: 0x%08lx", (unsigned long)hr)) {
+        for (size_t b = 0; b < (size_t)w * h; b++) {
+            moved += abs(clean[b] - again[b]);
+            clean[b] = (BYTE)((clean[b] + again[b] + 1) / 2);
+        }
+        moved /= (double)w * h;
         for (UINT32 y = 0; y < h / 2; y++)
             for (UINT32 x = 0; x < w / 2; x++) {
                 const BYTE *c = closer + (size_t)y * 2 * w + x * 2;
@@ -482,7 +517,8 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
             }
         same /= w / 2 * (h / 2);
         other /= w / 2 * (h / 2);
-        Check(same < other * .6, "middle of the view, enlarged: differs by %.1f from the middle, by %.1f from the whole view", same, other);
+        Check(same < other * .6, "middle of the view, enlarged: differs by %.1f from the middle, by %.1f from the whole view; the view itself changed by %.1f",
+              same, other, moved);
         Save("effects window.bmp", closer, w, h, 8);
     }
 
@@ -511,6 +547,7 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
     free(plain);
     free(clean);
     free(closer);
+    free(again);
 }
 
 static void Test(IMFActivate *device, const char *camera, bool effects, bool main)
