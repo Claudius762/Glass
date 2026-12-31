@@ -1232,8 +1232,11 @@ NTSTATUS WifiEnter(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Previous) {
          * the function again and the bus has clamped the N1, so touch nothing
          * (AppleCentauriCommon/BUS.md S2, S3). The bus restart reloads the
          * firmware and enumerates this radio again; ask for it in case only
-         * this radio was powered down (a no-op once the bus has queued it). */
-        if (Previous == WdfPowerDeviceD3) CenRequestRecovery(&w->Bus, CEN_RECOVERY_RESUME, FALSE);
+         * this radio was powered down (a no-op once the bus has queued it).
+         * A radio that had failed before the sleep stays under the bus's
+         * limit (B2). */
+        if (Previous == WdfPowerDeviceD3)
+            CenRequestRecovery(&w->Bus, w->RecoveryRequested ? CEN_RECOVERY_FAULT : CEN_RECOVERY_RESUME, FALSE);
         return STATUS_DEVICE_NOT_READY;
     }
     WdfWaitLockAcquire(w->Bus.Lock, NULL);

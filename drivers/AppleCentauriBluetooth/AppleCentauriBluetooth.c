@@ -763,8 +763,11 @@ NTSTATUS BtEnter(WDFDEVICE Device, WDF_POWER_DEVICE_STATE Previous) {
          * the function again and the bus has clamped the N1, so touch nothing
          * (AppleCentauriCommon/BUS.md S2, S3). The bus restart reloads the
          * firmware and enumerates this radio again; ask for it in case only
-         * this radio was powered down (a no-op once the bus has queued it). */
-        if (Previous == WdfPowerDeviceD3) CenRequestRecovery(&b->Bus, CEN_RECOVERY_RESUME, FALSE);
+         * this radio was powered down (a no-op once the bus has queued it).
+         * A radio that had failed before the sleep stays under the bus's
+         * limit (B2); one that never worked does not ask, as in BtPump. */
+        if (Previous == WdfPowerDeviceD3 && b->Initialized)
+            CenRequestRecovery(&b->Bus, b->RecoveryRequested ? CEN_RECOVERY_FAULT : CEN_RECOVERY_RESUME, FALSE);
         return STATUS_DEVICE_NOT_READY;
     }
     WdfWaitLockAcquire(b->Bus.Lock, NULL);

@@ -119,7 +119,11 @@ firmware keeps failing does not reload the chip for ever.
 - B2. Not counting those must not open a way around the limit. Every restart
   that nobody asked for comes with FAULT, START or TEST, and a reason the bus
   does not know counts too. A restart that is not counted must not push the
-  time of a counted one out of the record.
+  time of a counted one out of the record. A radio that had failed before a
+  sleep, was refused and asks again after it asks with FAULT, not RESUME:
+  otherwise every wake-up reloads the chip, and the other radio with it. A
+  Bluetooth that never worked does not ask at all: it would use up the limit
+  and take Wi-Fi down for nothing.
 - B3. After three faults the limit refuses the radio, and off and on is all the
   user can do. That has to work.
 - B4. Two requests in one start, in any order, give one restart.
