@@ -919,7 +919,8 @@ NTSTATUS BusRelease(WDFDEVICE Device,WDFCMRESLIST Resources) {
 /* Sleep and hibernation (BUS.md S1-S9). The radios enter D3 first and quiet
  * their functions but keep their leases and pages, so D3 here never frees the
  * core (S1). It clamps the whole N1 the way release does, which stops the
- * Control firmware's DMA before the hibernation image is written (S4). The
+ * Control firmware's DMA before the hibernation image is written (S4). A radio
+ * stopped on its own leaves the core quarantined, not idle: clamp then too. The
  * firmware cannot start a function twice on one load (S2), so D0 after that
  * D3, warm or cold, reloads it the only way there is: this device restarts,
  * which re-runs prepare (relink included, S7) and enumerates both radios
@@ -968,7 +969,8 @@ NTSTATUS BusD0Exit(WDFDEVICE Device,WDF_POWER_DEVICE_STATE Target) {
     BusMark(b,0x10,(NTSTATUS)Target);
     if(Target==WdfPowerDeviceD3Final) {
         b->Closing=TRUE;
-    } else if(b->ResourcesHeld && !b->Closing && b->Provider.OwnerHeld && b->Provider.Core.phase==CEN_READY) {
+    } else if(b->ResourcesHeld && !b->Closing && b->Provider.OwnerHeld &&
+              (b->Provider.Core.phase==CEN_READY || b->Provider.Core.phase==CEN_FAILED)) {
         if(WdfDeviceGetSystemPowerAction(Device)==PowerActionHibernate ||
            WdfDeviceGetSystemPowerAction(Device)==PowerActionShutdownOff) {
             WdfWaitLockAcquire(b->Lock,NULL);
@@ -976,7 +978,7 @@ NTSTATUS BusD0Exit(WDFDEVICE Device,WDF_POWER_DEVICE_STATE Target) {
             WdfWaitLockRelease(b->Lock);
             /* S9: a failed clamp still reloads on D0; release retries the drain. */
             b->Suspended=TRUE;b->WarmSuspended=FALSE;BusMark(b,0x12,status);
-        } else {
+        } else if(b->Provider.Core.phase==CEN_READY) {
             /* Warm S0ix / Modern Standby: keep N1 alive; BusD0Entry probes liveness. */
             b->WarmSuspended=TRUE;BusMark(b,0x16,STATUS_SUCCESS);
         }

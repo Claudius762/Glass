@@ -75,7 +75,11 @@ back exactly as it was written to the image.
 - S4. The function-0 (Control) firmware keeps DMA running into its buffers
   while the image is written, so the image holds pages that changed under
   it. The bus D3 must clamp the whole N1 (PERST plus root port) the way
-  release does, after the radios have quieted their functions.
+  release does, after the radios have quieted their functions. A radio that
+  stops on its own leaves the core failed (quarantined); the Control firmware
+  runs on, so the clamp must not depend on a healthy core. Seen on J815: a D3
+  with the core in that state had no clamp and no reload after it.
+  `tests/e2e/centauri-bus-sleep.py` runs the D3 and D0 callbacks.
 - S5. The restart is spent against the crash-recovery budget (three per
   hour); a user who hibernates three times in an hour keeps Wi-Fi off. The
   resume restart must not count against that budget, and it is still at
