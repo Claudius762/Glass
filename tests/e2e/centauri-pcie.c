@@ -113,9 +113,18 @@ int main(int argc,char **argv) {
         }
         CHECK(result==0);
     }
+    /* A radio stop never certifies its DMA and never resets the function: bus
+     * mastering and MSI go off for that radio only, its sibling and the link
+     * stay up. The engine would stop the other radio the same way; the platform
+     * core does not ask for it after the first refusal. */
     before=m->reset;result=cen_pcie_quiet(&p,1);
-    if(named(c,"no-flr") || named(c,"pending"))CHECK(result!=0 && m->flr==0);
-    else CHECK(result==0 && m->flr==1 && (m->cfg[2][1]&4));
+    CHECK(result!=0 && m->flr==0 && !(m->cfg[1][1]&4) && !(m->cfg[1][p.msi[1]/4]&0x10000));
+    CHECK((m->cfg[2][1]&4) && (m->cfg[2][p.msi[2]/4]&0x10000) && !m->down && !p.clamped);
+    CHECK(p.failed==(named(c,"pending")?1u:0u));
+    if(!p.failed) {
+        CHECK(cen_pcie_quiet(&p,2)!=0 && m->flr==0 && !p.failed);
+        CHECK(!(m->cfg[2][1]&4) && !(m->cfg[2][p.msi[2]/4]&0x10000));
+    }
     CHECK(m->reset==before);CHECK(cen_pcie_quiet(&p,-1)==0 && m->down && cen_pcie_cold(&p)!=0);
 done:
     printf("{\"case\":\"%s\",\"result\":\"passed\",\"writes\":%u,\"resets\":%u,\"flr\":%u,"

@@ -15,7 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 REPO = Path(__file__).resolve().parents[2]
-CASES = ("success", "identity", "cap-loop", "gpio", "phy", "link", "io", "no-flr", "pending",
+CASES = ("success", "identity", "cap-loop", "gpio", "phy", "link", "io", "pending",
          "bar-high-mask", "window-readback", "msi-readback", "bar-readback",
          "hw-observed", "advisory-stuck", "ltssm", "pad-readback",
          "endpoint-lost", "buses-cleared", "held-reset", "endpoint-dead",

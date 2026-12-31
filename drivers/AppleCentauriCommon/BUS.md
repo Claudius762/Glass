@@ -33,12 +33,15 @@ receive the existing platform interface and a read-only PCI identity interface.
   does not require are recorded, not required; see
   [the J813 port cycle note](../../docs/j813-n1-port-cycle.md).
 - Clearing BME or seeing Transactions Pending clear alone is not a DMA-drain
-  certificate. A per-radio drain requires advertised PCIe FLR completion; if
-  unavailable, fail closed without resetting the sibling. Global drain uses
-  asserted PERST (GPIO readback) with the root port's command register and
-  secondary bus cleared (readback). Link-down indicators are evidence only: on
-  J813 hardware `PORT+0x804` bit 2 did not clear in time. No silent fallback
-  or sleep-only reclamation is permitted.
+  certificate. Stopping one radio therefore clears its BME and MSI enable, waits
+  for its pending transactions and still reports failure, so its memory stays
+  pinned until the global drain. The radio gets no function reset: its firmware
+  is still running, Linux sends none when it stops a radio, and on J815 the
+  function did not identify 100 ms after one. Global drain uses asserted PERST
+  (GPIO readback) with the root port's command register and secondary bus
+  cleared (readback). Link-down indicators are evidence only: on J813 hardware
+  `PORT+0x804` bit 2 did not clear in time. No silent fallback or sleep-only
+  reclamation is permitted.
 - Child PDOs must be bound before publishing the platform interface. Removal
   must stop new queries, retain outstanding interface users, and keep MMIO and
   DMA resources pinned when the provider cannot stop safely.
@@ -150,8 +153,8 @@ the authorized image. No firmware, hash default or identity is bundled.
 
 The PCIe engine validates complete 64-bit BAR sizing, capability-list bounds,
 bridge windows, and readback of BAR/MSI/BME programming. It does not use BME
-clear alone to authorize frees. Per-radio drain requires advertised FLR;
-global drain asserts PERST and records the link and port indicators in
+clear alone to authorize frees. A stopped radio keeps its memory until the
+global drain, which asserts PERST and records the link and port indicators in
 `cen_pcie.advisory`. These are implemented protocols, not hardware-proven
 quiescence claims. Each start writes `AppleCentauriBusStartV1` (12 ULONGs,
 magic `CBS1`: phase, status, PCIe step, last wait value, advisory mask, GPIO
@@ -178,7 +181,9 @@ per start, and after a fault at most three times per hour. A radio asks when it 
 second time in one firmware load (a driver restart or update, or disabling and
 enabling the device). On J815 restarting the Wi-Fi device reloaded the chip and
 Wi-Fi was back online 11.5 s later, with Bluetooth reloaded alongside it.
-Reloading after a firmware fault is not proven: on J815 a fault injected into
-Wi-Fi (`AppleCentauriWifiTestFaultV1`) hung the machine during the reload, with
-no bugcheck. Suspend/resume and recovery of quarantined allocations are not
-implemented. Do not install this build on a generic PCI N1 root.
+Reloading after a firmware fault: on J815 a fault injected into Wi-Fi
+(`AppleCentauriWifiTestFaultV1`) once hung the machine during the reload, with no
+bugcheck; later builds reloaded the chip after both injected faults, one idle and
+one during a download. A real firmware crash has not been tested. Suspend/resume
+and recovery of quarantined allocations are not implemented. Do not install this
+build on a generic PCI N1 root.
