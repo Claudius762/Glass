@@ -43,15 +43,29 @@ static bool ring_ok(const struct ntasi_aop_handover_ring *g, uint32_t length)
     return (uint64_t)g->offset + 3u * (uint64_t)g->block_size + g->buf_size <= length;
 }
 
+static bool rings_apart(const struct ntasi_aop_handover_ring *a,
+                        const struct ntasi_aop_handover_ring *b)
+{
+    uint64_t a_end = (uint64_t)a->offset + 3u * (uint64_t)a->block_size + a->buf_size;
+    uint64_t b_end = (uint64_t)b->offset + 3u * (uint64_t)b->block_size + b->buf_size;
+
+    return a_end <= b->offset || b_end <= a->offset;
+}
+
 static bool ring_empty(const struct ntasi_aop_handover_ring *g)
 {
     return g->offset == 0u && g->block_size == 0u && g->buf_size == 0u;
 }
 
+static bool slot_runs(const struct ntasi_aop_handover_slot *s)
+{
+    return s->state == (uint32_t)NTASI_AOP_EP_STARTED ||
+           s->state == (uint32_t)NTASI_AOP_EP_RUNNING;
+}
+
 static bool slot_ok(const struct ntasi_aop_handover_slot *s, uint64_t first, uint64_t end)
 {
-    bool runs = s->state == (uint32_t)NTASI_AOP_EP_STARTED ||
-                s->state == (uint32_t)NTASI_AOP_EP_RUNNING;
+    bool runs = slot_runs(s);
 
     if (s->started > 1u || s->state > (uint32_t)NTASI_AOP_EP_FAILED || s->seq > 0xffffu)
         return false;
@@ -62,7 +76,9 @@ static bool slot_ok(const struct ntasi_aop_handover_slot *s, uint64_t first, uin
         return false;
     if ((runs || !ring_empty(&s->rx)) && !ring_ok(&s->rx, s->length))
         return false;
-    return (!runs && ring_empty(&s->tx)) || ring_ok(&s->tx, s->length);
+    if (!runs && ring_empty(&s->tx))
+        return true;
+    return ring_ok(&s->tx, s->length) && (ring_empty(&s->rx) || rings_apart(&s->rx, &s->tx));
 }
 
 static bool slots_ok(const struct ntasi_aop_handover_record *r,
@@ -104,7 +120,8 @@ static bool lists_ok(const struct ntasi_aop_handover_record *r)
     }
     for (i = 0; i < r->service_count; i++) {
         if (r->services[i].ep < FIRST_EP ||
-            r->services[i].ep >= FIRST_EP + NTASI_AOP_HANDOVER_SLOTS)
+            r->services[i].ep >= FIRST_EP + NTASI_AOP_HANDOVER_SLOTS ||
+            r->slots[r->services[i].ep - FIRST_EP].length == 0u) /* slot_ok: a buffer means started */
             return false;
         for (k = 0; k < NTASI_AOP_HANDOVER_NAME_BYTES && r->services[i].name[k] != '\0'; k++)
             ;
@@ -112,6 +129,13 @@ static bool lists_ok(const struct ntasi_aop_handover_record *r)
             return false;
     }
     return true;
+}
+
+/* The setup part starts the arena, the RTKit part follows it. */
+static bool place_ok(const struct ntasi_aop_handover_place *place)
+{
+    return place->setup_capacity <= place->rtkit_offset &&
+           (uint64_t)place->rtkit_offset + place->rtkit_capacity <= place->arena_size;
 }
 
 static bool record_ok(const struct ntasi_aop_handover_record *r, size_t length,
@@ -127,6 +151,8 @@ static bool record_ok(const struct ntasi_aop_handover_record *r, size_t length,
         r->dva_sid0 != place->dva_sid0 || r->dva_sid1 != place->dva_sid1) /* H6 */
         return false;
     /* H8 */
+    if (!place_ok(place))
+        return false;
     if (r->setup_cursor > place->setup_capacity || (r->setup_cursor & PAGE_MASK) != 0u ||
         r->rtkit_cursor > place->rtkit_capacity || (r->rtkit_cursor & PAGE_MASK) != 0u)
         return false;
@@ -136,7 +162,7 @@ static bool record_ok(const struct ntasi_aop_handover_record *r, size_t length,
         r->audio_seq > 0xffffu || (r->epic_sub_version != 2u && r->epic_sub_version != 4u))
         return false;
     audio = &r->slots[r->audio_ep - FIRST_EP];
-    return audio->rx.buf_size != 0u && audio->tx.buf_size != 0u;
+    return slot_runs(audio); /* so slot_ok wanted both of its rings */
 }
 
 enum ntasi_aop_handover_result

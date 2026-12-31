@@ -22,6 +22,8 @@
  *     and instant SDZ GPIO 151 emergency cutoff.
  */
 
+#include "../../common/handover/AppleHandoverKey.h" /* before ntddk.h */
+
 #include "AppleAopAudio.h"
 #include "AppleAopT8152.h"
 #include "../../common/adt/AppleAdtWin.h"
@@ -4857,22 +4859,51 @@ BOOLEAN AppleAopT8152MayGo(PNTASI_AOP_T8152_STATE State)
     return !State->AopBooted || (State->Prof.SleepInS2idle && !State->Sleep.lost);
 }
 
-/* H6: Parameters\Handover, volatile: it is gone after a boot and stays over a hibernation. */
-static WDFKEY T8152HandoverKey(VOID)
+/* H6: below Parameters; see AppleHandoverKey.h. */
+#define T8152_HANDOVER_KEY    L"Handover"
+#define T8152_HANDOVER_RECORD L"Record"
+#define T8152_HANDOVER_FAULT  L"SpeakerFault" /* H11 */
+
+static WDFKEY T8152ParametersKey(VOID)
 {
-    DECLARE_CONST_UNICODE_STRING(name, L"Handover");
     WDFKEY params = NULL;
-    WDFKEY key = NULL;
 
     if (!NT_SUCCESS(WdfDriverOpenParametersRegistryKey(WdfGetDriver(), KEY_READ | KEY_WRITE,
                                                        WDF_NO_OBJECT_ATTRIBUTES, &params)))
         return NULL;
-    if (!NT_SUCCESS(WdfRegistryCreateKey(params, &name, KEY_READ | KEY_WRITE,
-                                         REG_OPTION_VOLATILE, NULL, WDF_NO_OBJECT_ATTRIBUTES,
-                                         &key)))
-        key = NULL;
-    WdfRegistryClose(params);
+    return params;
+}
+
+/* A new key, with the speaker fault in it when there is one (H11). NULL: nothing can be left. */
+static HANDLE T8152HandoverNewKey(WDFKEY Params, BOOLEAN Fault)
+{
+    const ULONG one = 1u;
+    HANDLE key;
+
+    if (Params == NULL)
+        return NULL;
+    key = AppleHandoverKeyCreate(WdfRegistryWdmGetHandle(Params), T8152_HANDOVER_KEY);
+    if (key != NULL && Fault &&
+        !NT_SUCCESS(AppleHandoverKeyWrite(key, T8152_HANDOVER_FAULT, REG_DWORD, &one,
+                                          sizeof(one)))) {
+        ZwClose(key);
+        return NULL;
+    }
     return key;
+}
+
+/* For the reader of a report; the driver never reads it. Volatile. */
+static VOID T8152HandoverReport(WDFKEY Params, PCUNICODE_STRING Name, ULONG Value)
+{
+    DECLARE_CONST_UNICODE_STRING(path, L"Telemetry");
+    WDFKEY key = NULL;
+
+    if (Params == NULL ||
+        !NT_SUCCESS(WdfRegistryCreateKey(Params, &path, KEY_SET_VALUE, REG_OPTION_VOLATILE, NULL,
+                                         WDF_NO_OBJECT_ATTRIBUTES, &key)))
+        return;
+    (VOID)WdfRegistryAssignULong(key, Name, Value);
+    WdfRegistryClose(key);
 }
 
 /* The fixed order of the record's devices. */
@@ -4974,26 +5005,20 @@ static VOID T8152HandoverFill(PNTASI_AOP_T8152_STATE State, struct ntasi_aop_han
  */
 static VOID T8152HandoverSave(PNTASI_AOP_T8152_STATE State)
 {
-    DECLARE_CONST_UNICODE_STRING(recordName, L"Record");
-    DECLARE_CONST_UNICODE_STRING(faultName, L"SpeakerFault");
-    DECLARE_CONST_UNICODE_STRING(pauseName, L"Pause");
+    DECLARE_CONST_UNICODE_STRING(pauseName, L"HandoverPause");
     struct ntasi_aop_handover_record *r;
     struct ntasi_aop_sleep_inputs in;
     ULONG pause = (ULONG)NTASI_AOP_SLEEP_NOTHING;
-    WDFKEY key;
+    WDFKEY params;
+    HANDLE key;
 
     if (!State->AopBooted)
         return;
-    key = T8152HandoverKey();
-    if (key == NULL)
-        return;
-    if (T8152SpeakerFaultLatched(State))
-        (VOID)WdfRegistryAssignULong(key, &faultName, 1u);
-    (VOID)WdfRegistryRemoveValue(key, &recordName); /* H6: never one of an earlier session */
-
+    params = T8152ParametersKey();
+    key = T8152HandoverNewKey(params, T8152SpeakerFaultLatched(State));
     r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
                                                             NTASI_T8152_POOL_TAG);
-    if (r != NULL && State->Prof.SleepInS2idle) {
+    if (key != NULL && r != NULL && State->Prof.SleepInS2idle) {
         WdfWaitLockAcquire(State->CtrlLock, NULL);
         T8152SleepInputs(State, &in);
         if (in.booted && in.streams_idle && in.amps_idle)
@@ -5005,14 +5030,17 @@ static VOID T8152HandoverSave(PNTASI_AOP_T8152_STATE State)
 
         if (pause == (ULONG)NTASI_AOP_SLEEP_OK) {
             ntasi_aop_handover_seal(r);
-            (VOID)WdfRegistryAssignValue(key, &recordName, REG_BINARY,
-                                         (ULONG)sizeof(*r), r);
+            (VOID)AppleHandoverKeyWrite(key, T8152_HANDOVER_RECORD, REG_BINARY, r,
+                                        (ULONG)sizeof(*r));
         }
-        (VOID)WdfRegistryAssignULong(key, &pauseName, pause);
+        T8152HandoverReport(params, &pauseName, pause);
     }
     if (r != NULL)
         ExFreePoolWithTag(r, NTASI_T8152_POOL_TAG);
-    WdfRegistryClose(key);
+    if (key != NULL)
+        ZwClose(key);
+    if (params != NULL)
+        WdfRegistryClose(params);
 }
 
 /* H8 has passed: the state as the last driver left it, then the wake and one question (H13). */
@@ -5094,70 +5122,81 @@ static BOOLEAN T8152HandoverLoad(PNTASI_AOP_T8152_STATE State,
     return State->AopBooted;
 }
 
-/* H3, H5-H13: what the start finds. Before anything else touches the AOP; PASSIVE_LEVEL. */
+/*
+ * H3, H5-H13: what the start finds. Before anything else touches the AOP; PASSIVE_LEVEL. A board
+ * whose driver never leaves a record starts its AOP as ever, but a speaker fault counts there too.
+ */
 static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE State)
 {
-    DECLARE_CONST_UNICODE_STRING(recordName, L"Record");
-    DECLARE_CONST_UNICODE_STRING(faultName, L"SpeakerFault");
-    DECLARE_CONST_UNICODE_STRING(resultName, L"Result");
-    DECLARE_CONST_UNICODE_STRING(wakeName, L"WakeFailures");
-    enum ntasi_aop_handover_result result;
+    DECLARE_CONST_UNICODE_STRING(resultName, L"HandoverResult");
+    DECLARE_CONST_UNICODE_STRING(wakeName, L"HandoverWakeFailures");
+    enum ntasi_aop_handover_result result = NTASI_AOP_HANDOVER_BOOT;
     struct ntasi_aop_handover_place place;
     struct ntasi_aop_handover_record *r;
-    WDFKEY key = T8152HandoverKey();
+    WDFKEY params = T8152ParametersKey();
+    HANDLE key = NULL;
+    BOOLEAN ours = FALSE;
     BOOLEAN have = FALSE;
+    BOOLEAN gone = TRUE;
     bool run;
     ULONG fault = 0u;
     ULONG length = 0u;
-    ULONG type = 0u;
 
     r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
                                                             NTASI_T8152_POOL_TAG);
-    if (key != NULL && r != NULL) {
-        NTSTATUS status = WdfRegistryQueryValue(key, &recordName, (ULONG)sizeof(*r), r,
-                                                &length, &type);
+    if (params != NULL)
+        key = AppleHandoverKeyOpen(WdfRegistryWdmGetHandle(params), T8152_HANDOVER_KEY, &ours);
+    if (key != NULL) {
+        NTSTATUS status = STATUS_OBJECT_NAME_NOT_FOUND;
 
-        have = NT_SUCCESS(status) || status == STATUS_BUFFER_OVERFLOW;
-        if (type != REG_BINARY)
-            length = 0u; /* H7 */
+        if (r != NULL)
+            status = AppleHandoverKeyRead(key, T8152_HANDOVER_RECORD, REG_BINARY, r,
+                                          (ULONG)sizeof(*r));
+        have = status != STATUS_OBJECT_NAME_NOT_FOUND;
+        if (NT_SUCCESS(status) && ours) /* H6, H7 */
+            length = (ULONG)sizeof(*r);
+        if (!ours || !NT_SUCCESS(AppleHandoverKeyRead(key, T8152_HANDOVER_FAULT, REG_DWORD, &fault,
+                                                      sizeof(fault))))
+            fault = 0u;
+        gone = NT_SUCCESS(ZwDeleteKey(key)); /* H6: before the wake */
+        ZwClose(key);
     }
 
-    place.arena_phys = State->MappedPhys[NTASI_T8152_RES_ARENA];
-    place.arena_size = State->MappedLength[NTASI_T8152_RES_ARENA];
-    place.dva_sid0 = State->Handoff.dva_sid0_base;
-    place.dva_sid1 = State->Handoff.dva_sid1_base;
-    place.setup_capacity = NTASI_T8152_ARENA_SETUP_SIZE;
-    place.rtkit_offset = NTASI_T8152_ARENA_RTKIT_OFF;
-    place.rtkit_capacity = NTASI_T8152_ARENA_RTKIT_SIZE;
-    run = (T8152Read32(State->Mapped[NTASI_T8152_RES_ASC], NTASI_AOP_CPU_CONTROL) &
-           NTASI_AOP_CPU_RUN) != 0u;
-    result = ntasi_aop_handover_plan(run, have ? r : NULL, length, &place);
-    /* H3: the AOP ran when the record was written and is halted now, so it lost its power since.
-     * This image may still be the one that started it then. */
-    if (have && result == NTASI_AOP_HANDOVER_BOOT)
-        g_T8152AopStartedOnce = FALSE;
+    if (State->Prof.SleepInS2idle) {
+        place.arena_phys = State->MappedPhys[NTASI_T8152_RES_ARENA];
+        place.arena_size = State->MappedLength[NTASI_T8152_RES_ARENA];
+        place.dva_sid0 = State->Handoff.dva_sid0_base;
+        place.dva_sid1 = State->Handoff.dva_sid1_base;
+        place.setup_capacity = NTASI_T8152_ARENA_SETUP_SIZE;
+        place.rtkit_offset = NTASI_T8152_ARENA_RTKIT_OFF;
+        place.rtkit_capacity = NTASI_T8152_ARENA_RTKIT_SIZE;
+        run = (T8152Read32(State->Mapped[NTASI_T8152_RES_ASC], NTASI_AOP_CPU_CONTROL) &
+               NTASI_AOP_CPU_RUN) != 0u;
+        result = ntasi_aop_handover_plan(run, have ? r : NULL, length, &place);
+        /* H3: the AOP ran when the record was written and is halted now, so it lost its power
+         * since. This image may still be the one that started it then. */
+        if (have && result == NTASI_AOP_HANDOVER_BOOT)
+            g_T8152AopStartedOnce = FALSE;
+        if (!gone && result == NTASI_AOP_HANDOVER_TAKE)
+            result = NTASI_AOP_HANDOVER_KEPT;
+    }
 
-    /* H6: before the wake. */
-    if (have && (result == NTASI_AOP_HANDOVER_TAKE || result == NTASI_AOP_HANDOVER_BOOT) &&
-        !NT_SUCCESS(WdfRegistryRemoveValue(key, &recordName)) &&
-        result == NTASI_AOP_HANDOVER_TAKE)
-        result = NTASI_AOP_HANDOVER_KEPT;
-
-    if (key != NULL && NT_SUCCESS(WdfRegistryQueryULong(key, &faultName, &fault)) &&
-        fault != 0u) {
+    if (fault != 0u) { /* H11 */
         WdfSpinLockAcquire(State->DmaLock);
-        ntasi_sgv2_on_hard_fault(&State->Sgv2); /* H11 */
+        ntasi_sgv2_on_hard_fault(&State->Sgv2);
         WdfSpinLockRelease(State->DmaLock);
+        key = T8152HandoverNewKey(params, TRUE);
+        if (key != NULL)
+            ZwClose(key);
     }
 
     if (result == NTASI_AOP_HANDOVER_TAKE && !T8152HandoverLoad(State, r))
         result = NTASI_AOP_HANDOVER_SILENT;
 
-    if (key != NULL) {
-        (VOID)WdfRegistryAssignULong(key, &resultName, (ULONG)result);
-        (VOID)WdfRegistryAssignULong(key, &wakeName, State->Sleep.wake_failures);
-        WdfRegistryClose(key);
-    }
+    T8152HandoverReport(params, &resultName, (ULONG)result);
+    T8152HandoverReport(params, &wakeName, State->Sleep.wake_failures);
+    if (params != NULL)
+        WdfRegistryClose(params);
     if (r != NULL)
         ExFreePoolWithTag(r, NTASI_T8152_POOL_TAG);
     T8152_LOG(result <= NTASI_AOP_HANDOVER_TAKE ? DPFLTR_INFO_LEVEL : DPFLTR_ERROR_LEVEL,
@@ -5202,7 +5241,7 @@ static NTSTATUS T8152StartFirmware(PNTASI_AOP_T8152_STATE st, BOOLEAN FirstStart
 
     /* Boot AOP (Stage 1 + Stage 2 + Stage 3 AFK EP 0x22). */
     st->Stage = 3u;
-    if (FirstStart && st->Prof.SleepInS2idle)
+    if (FirstStart)
         found = T8152HandoverTake(st);
     if (found == NTASI_AOP_HANDOVER_BOOT) {
         status = (st->Prof.Board == NtasiAopBoardJ813) ? T8142BootAop(st) : T8152BootAop(st);

@@ -78,12 +78,14 @@ value is off by default. State and counters are published as
 
 The AOP starts once per hardware reset. On the T8142 profile the driver pauses
 it when Windows takes the device away and leaves a record of the session in the
-volatile key `Parameters\Handover`; the next driver reads the record, wakes the
-AOP and goes on, so an update needs no restart. If that is not possible (the
-running driver is older than this, or the AOP does not answer), the device
-reports that it needs a restart. `Pause`, `Result` and `WakeFailures` in the same
-key say what happened. On the other profiles the running driver refuses to go
-and the installer asks for a restart.
+volatile key `Parameters\Handover`, which only the system can open. The next
+driver reads the record, deletes the key, wakes the AOP and goes on, so an update
+needs no restart. If that is not possible (the running driver is older than this,
+or the AOP does not answer), the device reports that it needs a restart.
+`HandoverPause`, `HandoverResult` and `HandoverWakeFailures` in
+`Parameters\Telemetry` say what happened. On the other profiles the running driver
+refuses to go and the installer asks for a restart. A latched speaker fault goes
+along on every profile.
 
 ## Build and test
 

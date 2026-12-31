@@ -25,20 +25,25 @@
  *      is written (H5).
  * H5.  The AOP runs and there is no record: H1, H4, or a driver from before records. Nobody can take
  *      it over, so the start asks for a restart instead of coming up silent.
- * H6.  A record of another session. The registry key is volatile, the record is deleted before the
- *      AOP is woken, so it counts once, and a halted AOP makes it void (H3), which covers a
- *      hibernation between the two drivers. The arena and the loader's DMA addresses have to match.
+ * H6.  A record of another session, or of somebody else. The registry key is volatile and only the
+ *      system may open it (common/handover/AppleHandoverKey.h); one that was made otherwise does not
+ *      count. The key is deleted before the AOP is woken, so a record counts once, and a halted AOP
+ *      makes it void (H3), which covers a hibernation between the two drivers. The arena and the
+ *      loader's DMA addresses have to match.
  * H7.  A record another version wrote in another layout, a cut-off or a damaged one: magic, layout
  *      version, size and CRC. Asks for a restart: the AOP is paused and nobody knows its rings.
- * H8.  Numbers that point outside. The record only carries offsets; every buffer has to lie in the
- *      RTKit part of the arena and below its cursor, every ring inside its buffer, every index inside
- *      its table. Nothing from the record is used before all of it passed.
+ * H8.  Numbers that point outside. The record only carries offsets; the RTKit part has to lie in the
+ *      arena that is mapped, every buffer in the RTKit part and below its cursor, every ring inside
+ *      its buffer and apart from the other one, every index inside its table. The audio endpoint has
+ *      to run, and a sensor service needs a started endpoint with a buffer. Nothing from the record
+ *      is used before all of it passed.
  * H9.  Memory the AOP still uses is given out again: both allocators go on at the record's cursors.
  *      The start clears one page of the arena, the motion samples, which the AOP only writes.
  * H10. Numbers that start again: the endpoints' and the devices' sequence numbers go on.
  * H11. A latched speaker fault must not be cleared by an update. It is noted beside the record, for
- *      the rest of the boot, and the amps stay off. The temperature model starts at "hot", as on
- *      any start.
+ *      the rest of the boot, and the amps stay off: on every board, as each of them can lose this
+ *      driver and start it again. The start that takes the record notes the fault anew. A fault that
+ *      cannot be noted leaves no record. The temperature model starts at "hot", as on any start.
  * H12. The sensor driver keeps the broker's control device open. The old image stays loaded until
  *      that handle is closed, and Windows cannot load the new one. The release fails the sensor
  *      driver's requests and waits until it has closed the handle; the wait is bounded. The sensor

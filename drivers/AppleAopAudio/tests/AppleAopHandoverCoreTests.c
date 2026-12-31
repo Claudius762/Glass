@@ -181,6 +181,71 @@ static void test_bounds(void)
     refused(r.devices[1].mute_supported = 2u);
 }
 
+/* H8: the arena this driver has mapped is smaller than its layout, or the layout overlaps. */
+static void test_place(void)
+{
+    static const struct { uint64_t arena_size; uint32_t setup, offset, capacity; bool good; } places[] = {
+        { 0x400000u, 0x100000u, 0x100000u, 0x300000u, true }, /* to the last byte */
+        { 0x3fc000u, 0x100000u, 0x100000u, 0x300000u, false },
+        { 0x200000u, 0x100000u, 0x100000u, 0x300000u, false },
+        { 0x400000u, 0x104000u, 0x100000u, 0x300000u, false },
+        { 0x400000u, 0x100000u, 0xfff00000u, 0x300000u, false }, /* past 32 bits */
+    };
+    size_t i;
+
+    for (i = 0u; i < sizeof(places) / sizeof(places[0]); i++) {
+        struct ntasi_aop_handover_record r = session();
+        struct ntasi_aop_handover_place p = place;
+        unsigned k;
+
+        p.arena_size = r.arena_size = places[i].arena_size;
+        p.setup_capacity = places[i].setup;
+        p.rtkit_offset = places[i].offset;
+        p.rtkit_capacity = places[i].capacity;
+        for (k = 2u; k <= 4u; k += 2u)
+            r.slots[k].arena_offset = p.rtkit_offset + k * PAGE;
+        ntasi_aop_handover_seal(&r);
+        check(ntasi_aop_handover_plan(true, &r, sizeof(r), &p) ==
+              (places[i].good ? NTASI_AOP_HANDOVER_TAKE : NTASI_AOP_HANDOVER_BAD_RECORD));
+        check(ntasi_aop_handover_plan(false, &r, sizeof(r), &p) == NTASI_AOP_HANDOVER_BOOT);
+    }
+}
+
+/* H8: the two rings of an endpoint. One is 3 * 0x40 + 0x1000 = 0x10c0 bytes. */
+static void test_ring_overlap(void)
+{
+    refused(r.slots[4].tx.offset = r.slots[4].rx.offset);
+    refused(r.slots[4].tx.offset = 0x1080u); /* the last block of the other */
+    accepted(r.slots[4].tx.offset = 0x10c0u);
+    refused((r.slots[4].rx.offset = 0x2000u, r.slots[4].tx.offset = 0x0f80u));
+    accepted((r.slots[4].rx.offset = 0x2000u, r.slots[4].tx.offset = 0x0f40u));
+    /* one inside the other */
+    refused((r.slots[4].rx.offset = 0x400u, r.slots[4].rx.buf_size = 0x400u, r.slots[4].tx.offset = 0u));
+    /* an endpoint that is still being set up has one ring, or none */
+    accepted((r.slots[4].state = (uint32_t)NTASI_AOP_EP_RINGS,
+              memset(&r.slots[4].tx, 0, sizeof(r.slots[4].tx))));
+    accepted((r.slots[4].state = (uint32_t)NTASI_AOP_EP_BUF_WANTED,
+              memset(&r.slots[4].rx, 0, sizeof(r.slots[4].rx)),
+              memset(&r.slots[4].tx, 0, sizeof(r.slots[4].tx))));
+}
+
+/* H8: what is called has to be up: the audio endpoint, and those of the sensor services. */
+static void test_not_running(void)
+{
+    uint32_t state;
+
+    for (state = 0u; state <= (uint32_t)NTASI_AOP_EP_FAILED; state++) {
+        if (state == (uint32_t)NTASI_AOP_EP_STARTED || state == (uint32_t)NTASI_AOP_EP_RUNNING)
+            accepted(r.slots[2].state = state);
+        else
+            refused(r.slots[2].state = state);
+    }
+    refused(r.services[0].ep = 0x25u); /* never started */
+    refused((r.slots[6].started = 1u, r.slots[6].state = (uint32_t)NTASI_AOP_EP_INIT_SENT,
+             r.stopped |= 1u << 6, r.services[0].ep = 0x26u)); /* started, no buffer */
+    accepted(r.services[0].ep = 0x22u);
+}
+
 /* What is woken is what was stopped: exactly the started endpoints. */
 static void test_stopped(void)
 {
@@ -203,6 +268,9 @@ int main(void)
     test_damage();
     test_session();
     test_bounds();
+    test_place();
+    test_ring_overlap();
+    test_not_running();
     test_stopped();
     if (failures != 0) {
         printf("AppleAopHandoverCore: %d FAILED\n", failures);
