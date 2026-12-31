@@ -70,6 +70,9 @@ typedef struct _IRP { IO_STATUS_BLOCK IoStatus; } *PIRP;
 typedef struct _CM_RESOURCE_LIST *PCM_RESOURCE_LIST;
 typedef struct _KINTERRUPT *PKINTERRUPT;
 typedef PVOID PDEVICE_OBJECT;
+typedef ULONG_PTR PFN_NUMBER;
+typedef struct _MDL *PMDL;
+#define PAGE_SIZE 0x1000u
 
 #define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
 #define STATUS_SUCCESS 0
@@ -94,6 +97,7 @@ typedef PVOID PDEVICE_OBJECT;
 #define STATUS_NO_SUCH_DEVICE NT_ERR(0x0e)
 #define STATUS_INVALID_DEVICE_STATE NT_ERR(0x184)
 #define STATUS_INTERNAL_ERROR NT_ERR(0xe5)
+#define STATUS_DEVICE_PROTOCOL_ERROR NT_ERR(0x186)
 #define STATUS_INVALID_IMAGE_FORMAT NT_ERR(0x7b)
 #define STATUS_END_OF_FILE NT_ERR(0x11)
 #define STATUS_INVALID_BUFFER_SIZE NT_ERR(0x206)
@@ -144,6 +148,19 @@ PVOID MmAllocateContiguousMemory(SIZE_T Size, PHYSICAL_ADDRESS High);
 VOID MmFreeContiguousMemorySpecifyCache(PVOID P, SIZE_T Size, int Cache);
 VOID MmFreeContiguousMemory(PVOID P);
 PHYSICAL_ADDRESS MmGetPhysicalAddress(PVOID P);
+/* Pages that lie apart, StreamLossTests.c hands them out. */
+#define MM_ALLOCATE_FULLY_REQUIRED 0x4u
+#define MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS 0x20u
+#define NormalPagePriority 16u
+#define MdlMappingNoExecute 0x40000000u
+PMDL MmAllocatePagesForMdlEx(PHYSICAL_ADDRESS Low, PHYSICAL_ADDRESS High, PHYSICAL_ADDRESS Skip,
+                             SIZE_T Total, int Cache, ULONG Flags);
+VOID MmFreePagesFromMdl(PMDL Mdl);
+VOID ExFreePool(PVOID P);
+ULONG MmGetMdlByteCount(PMDL Mdl);
+PFN_NUMBER *MmGetMdlPfnArray(PMDL Mdl);
+PVOID MmMapLockedPagesSpecifyCache(PMDL Mdl, int Mode, int Cache, PVOID At, ULONG BugCheck, ULONG Priority);
+VOID MmUnmapLockedPages(PVOID P, PMDL Mdl);
 PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS Pa, SIZE_T Size, ULONG Protect);
 VOID MmUnmapIoSpace(PVOID P, SIZE_T Size);
 PVOID ExAllocatePool2(ULONGLONG Flags, SIZE_T Size, ULONG Tag);

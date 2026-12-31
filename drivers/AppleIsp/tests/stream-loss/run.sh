@@ -27,7 +27,7 @@ cut_fn() {
         cut_fn AppleIspHw.c $f
     done
     for f in AppleIspAneMlvnrUsable AppleIspAneStreamStarted AppleIspAneStreamFailed \
-        AppleIspAneFirmwareFailed; do
+        AppleIspAneFirmwareFailed AppleIspAneGetSurface; do
         cut_fn AppleIspAne.c $f
     done
     grep '^#define T8142_' "$root/AppleIspT8142.c"
@@ -49,7 +49,7 @@ awk '/^    if \(Device->Direct.NeedColdRestart \|\|/ { on = 1 }
 build() {
     name=$1; shift
     # shellcheck disable=SC2086
-    "$@" -std=gnu11 -O1 -g -Wall -Wextra -Wno-unknown-pragmas -Wno-multichar \
+    "$@" -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Wno-unknown-pragmas -Wno-multichar \
         -Wno-unused-parameter -Wno-unused-function -I"$out" -I"$here/shim" -I"$root" \
         -I"$root/../../common/adt" -I"$root/../../common/ane" \
         "$here/StreamLossTests.c" "$root/AppleIspStream.c" "$root/AppleIspDirect.c" \
