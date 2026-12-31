@@ -469,6 +469,17 @@ AneDdiStopDevice(_In_ PVOID MiniportDeviceContext)
     if (!a)
         return STATUS_SUCCESS;
 
+    /*
+     * Signal stop before AneHwPeerStop() acquires dev->Lock: any in-flight
+     * RepeatCount burst aborts after its current inference instead of holding
+     * dev->Lock and delaying peer revocation and worker-thread exit.
+     */
+    a->Stopping = TRUE;
+    a->Started = FALSE;
+    if (a->Hw)
+        AneHwRequestStop(a->Hw);
+    KeSetEvent(&a->StopEvent, IO_NO_INCREMENT, FALSE);
+
     /* The ISP lets go of its endpoint while this engine is still up. */
     if (a->Hw) {
         ANE_HW_PEER_STATS ps;
@@ -480,9 +491,6 @@ AneDdiStopDevice(_In_ PVOID MiniportDeviceContext)
         AneHwPeerStop(a->Hw);
     }
 
-    a->Stopping = TRUE;
-    a->Started = FALSE;
-    KeSetEvent(&a->StopEvent, IO_NO_INCREMENT, FALSE);
     if (a->WorkerThread) {
         KeWaitForSingleObject(a->WorkerThread, Executive, KernelMode, FALSE, NULL);
         ObDereferenceObject(a->WorkerThread);
