@@ -78,7 +78,7 @@ value is off by default. State and counters are published as
 
 The AOP starts once per hardware reset. On the T8142 profile the driver pauses
 it when Windows takes the device away and leaves a record of the session in the
-volatile key `Parameters\Handover`, which only the system can open. The next
+volatile key `Handover` of its service, which only the system can open. The next
 driver reads the record, deletes the key, wakes the AOP and goes on, so an update
 needs no restart. If that is not possible (the running driver is older than this,
 or the AOP does not answer), the device reports that it needs a restart.

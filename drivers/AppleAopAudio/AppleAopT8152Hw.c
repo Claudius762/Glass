@@ -4859,8 +4859,10 @@ BOOLEAN AppleAopT8152MayGo(PNTASI_AOP_T8152_STATE State)
     return !State->AopBooted || (State->Prof.SleepInS2idle && !State->Sleep.lost);
 }
 
-/* H6: below Parameters; see AppleHandoverKey.h. */
-#define T8152_HANDOVER_KEY    L"Handover"
+/* H6: next to Parameters, not in it: Parameters could be a link to a place where an old record was
+ * kept. See AppleHandoverKey.h for the key itself. */
+#define T8152_HANDOVER_KEY \
+    L"\\Registry\\Machine\\SYSTEM\\CurrentControlSet\\Services\\AppleAopAudio\\Handover"
 #define T8152_HANDOVER_RECORD L"Record"
 #define T8152_HANDOVER_FAULT  L"SpeakerFault" /* H11 */
 
@@ -4875,14 +4877,11 @@ static WDFKEY T8152ParametersKey(VOID)
 }
 
 /* A new key, with the speaker fault in it when there is one (H11). NULL: nothing can be left. */
-static HANDLE T8152HandoverNewKey(WDFKEY Params, BOOLEAN Fault)
+static HANDLE T8152HandoverNewKey(BOOLEAN Fault)
 {
     const ULONG one = 1u;
-    HANDLE key;
+    HANDLE key = AppleHandoverKeyCreate(NULL, T8152_HANDOVER_KEY);
 
-    if (Params == NULL)
-        return NULL;
-    key = AppleHandoverKeyCreate(WdfRegistryWdmGetHandle(Params), T8152_HANDOVER_KEY);
     if (key != NULL && Fault &&
         !NT_SUCCESS(AppleHandoverKeyWrite(key, T8152_HANDOVER_FAULT, REG_DWORD, &one,
                                           sizeof(one)))) {
@@ -5015,7 +5014,7 @@ static VOID T8152HandoverSave(PNTASI_AOP_T8152_STATE State)
     if (!State->AopBooted)
         return;
     params = T8152ParametersKey();
-    key = T8152HandoverNewKey(params, T8152SpeakerFaultLatched(State));
+    key = T8152HandoverNewKey(T8152SpeakerFaultLatched(State));
     r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
                                                             NTASI_T8152_POOL_TAG);
     if (key != NULL && r != NULL && State->Prof.SleepInS2idle) {
@@ -5134,7 +5133,7 @@ static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE S
     struct ntasi_aop_handover_place place;
     struct ntasi_aop_handover_record *r;
     WDFKEY params = T8152ParametersKey();
-    HANDLE key = NULL;
+    HANDLE key;
     BOOLEAN ours = FALSE;
     BOOLEAN have = FALSE;
     BOOLEAN gone = TRUE;
@@ -5144,8 +5143,7 @@ static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE S
 
     r = (struct ntasi_aop_handover_record *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*r),
                                                             NTASI_T8152_POOL_TAG);
-    if (params != NULL)
-        key = AppleHandoverKeyOpen(WdfRegistryWdmGetHandle(params), T8152_HANDOVER_KEY, &ours);
+    key = AppleHandoverKeyOpen(NULL, T8152_HANDOVER_KEY, &ours);
     if (key != NULL) {
         NTSTATUS status = STATUS_OBJECT_NAME_NOT_FOUND;
 
@@ -5185,7 +5183,7 @@ static enum ntasi_aop_handover_result T8152HandoverTake(PNTASI_AOP_T8152_STATE S
         WdfSpinLockAcquire(State->DmaLock);
         ntasi_sgv2_on_hard_fault(&State->Sgv2);
         WdfSpinLockRelease(State->DmaLock);
-        key = T8152HandoverNewKey(params, TRUE);
+        key = T8152HandoverNewKey(TRUE);
         if (key != NULL)
             ZwClose(key);
     }
