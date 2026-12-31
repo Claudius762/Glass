@@ -153,6 +153,23 @@ quiescence claims. Each start writes `AppleCentauriBusStartV1` (12 ULONGs,
 magic `CBS1`: phase, status, PCIe step, last wait value, advisory mask, GPIO
 pad, lanes, core phase, core error, flags, handoff pad) to the device key.
 
+When PERST is held on T8142 and Aura acknowledges a version 1 relink as
+unavailable, the bus can ask AppleSmcGpio to reset N1. Install both drivers
+together. The bus verifies the fixed resource map, root-port clamp and
+inactive DART streams. AppleSmcGpio checks the board and the live ADT
+`function-reset` provider before issuing the fixed pulse under its SMC lock.
+The request is internal to the kernel and accepts no data. No extra pulse
+occurs at firmware stage 4. The reset interrupts both radios while the
+controller reloads. A failed reset or cold-ROM check stops the start.
+
+`AppleCentauriBusResetV1` records seven ULONGs alongside the start record.
+They are the magic `0x3152424e`, reset step, reset status, ROM read result,
+ROM stage, start phase and start status. Step 0 means the reset path was
+unused, 1 checks the port, 2 checks DMA, 3 calls the owner and 4 means the
+pulse and settle completed. A ROM stage of `UINT32_MAX` is unavailable.
+Use the recovery sequence and the matching start record to distinguish a
+fresh result from a prior boot.
+
 `tests/e2e/centauri-pcie.py` retains an ASan/UBSan executable, source snapshot
 and JSONL writes for its scenarios. The model routes endpoint configuration
 through the root secondary bus, as on J813 hardware. A failure after PERST

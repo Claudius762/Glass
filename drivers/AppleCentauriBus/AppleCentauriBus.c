@@ -3,6 +3,8 @@
 #include "../AppleCentauriCommon/CentauriPlatformWdf.h"
 #include "../AppleCentauriCommon/CentauriPcieCore.h"
 #include "AppleCentauriBusAdt.h"
+#include "../../common/smc/AppleSmcClient.h"
+#include "../AppleSmcGpio/AppleSmcGpioIoctl.h"
 #include "../../common/adt/AppleAdtWin.h"
 #include "../../include/AppleSocSleepGate.h"
 #include <bcrypt.h>
@@ -22,6 +24,7 @@ typedef struct _BUS_CONTEXT {
     UINT64 WindowBases[6];
     PUCHAR Firmware; ULONG FirmwareLength; UCHAR FirmwareHash[32];
     ULONG ChipId; ULONG BoardId;
+    ULONG ResetStep, ResetStatus, RomStage, RomRead;
     CHAR TargetType[24];
     BOOLEAN InitialDrain,ColdAdmitted,Closing,ResourcesHeld;
     volatile LONG ConfigReferences;
@@ -86,19 +89,25 @@ static VOID Hvc(UINT64 X[4]) {
  * the census call first: every census-capable Aura answers it, and images
  * without relink answer INVALID, so they never receive the relink call. Aura
  * serves N1 calls on the boot CPU only, hence the affinity. */
-static int Relink(void *Context,uint32_t Info[4]) {
+static int TryRelink(void *Context,uint32_t Info[4],BOOLEAN *Unavailable) {
     UINT64 x[4];KAFFINITY old;int result=1;
     UNREFERENCED_PARAMETER(Context);
     old=KeSetSystemAffinityThreadEx((KAFFINITY)1);
     x[0]=N1_READ_CALL;x[1]=N1_CAPS_ADDRESS;x[2]=1;x[3]=0;Hvc(x);
     Info[0]=(uint32_t)x[1];Info[1]=(uint32_t)x[2];Info[2]=Info[3]=0;
     if(x[0]==N1_READ_ACK && x[1]==0 && (x[2]&1)) {
+        BOOLEAN versioned=x[3]==1;
         x[0]=N1_RELINK_CALL;x[1]=0;x[2]=1;x[3]=0;Hvc(x);
         Info[2]=(uint32_t)x[1];Info[3]=(uint32_t)x[2];
         result=x[0]==N1_RELINK_ACK && x[1]==0?0:-1;
+        if(Unavailable && versioned && x[0]==N1_RELINK_ACK && x[1]==(UINT64)-1 && !x[2] && x[3]==1)
+            *Unavailable=TRUE;
     }
     KeRevertToUserAffinityThreadEx(old);
     return result;
+}
+static int Relink(void *Context,uint32_t Info[4]) {
+    return TryRelink(Context,Info,NULL);
 }
 /* T8152 Gen3 DART TLB invalidation via Aura EL2 (shared TLBI aperture stays
  * outside guest Stage-2). Only SID 0 is permitted; boot CPU affinity matches
@@ -158,6 +167,58 @@ static int WriteCore(void *Context,enum cen_space Space,unsigned Function,uint32
 }
 static int Barrier(void *Context){UNREFERENCED_PARAMETER(Context);KeMemoryBarrier();return 0;}
 static void DelayMs(void *Context,unsigned Ms){DelayUs(Context,Ms*1000);}
+/* Only on a quarantined T8142 restart. Aura cannot wait for the SMC
+ * under the global HV lock on NV2. Ask the Windows SMC owner to perform
+ * the board's fixed reset with PERST held. No mailbox or key access here. */
+static NTSTATUS ResetN1Owner(void) {
+    APPLE_SMC_CLIENT client;IO_STATUS_BLOCK iosb={0};KEVENT done;PIRP irp;
+    NTSTATUS status;
+    AppleSmcClientInit(&client);
+    status=AppleSmcClientOpen(&client,FILE_READ_DATA|SYNCHRONIZE,TRUE);
+    if(!NT_SUCCESS(status))return status;
+    KeInitializeEvent(&done,NotificationEvent,FALSE);
+    irp=IoBuildDeviceIoControlRequest(IOCTL_INTERNAL_APPLE_SMC_N1_RESET,
+        client.DeviceObject,NULL,0,NULL,0,TRUE,&done,&iosb);
+    if(!irp)status=STATUS_INSUFFICIENT_RESOURCES;
+    else {
+        IoGetNextIrpStackLocation(irp)->FileObject=client.FileObject;
+        status=IoCallDriver(client.DeviceObject,irp);
+        if(status==STATUS_PENDING) {
+            KeWaitForSingleObject(&done,Executive,KernelMode,FALSE,NULL);
+            status=iosb.Status;
+        }
+    }
+    AppleSmcClientClose(&client);
+    return status;
+}
+static int ResetHeld(void *Context) {
+    BUS_CONTEXT *b=Context;
+    uint32_t v,streams,sid; NTSTATUS status;
+    b->ResetStatus=STATUS_INVALID_DEVICE_STATE;
+    b->ResetStep=1;
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !b->Pcie.clamped ||
+       ReadPcie(b,CEN_PAD,0,0,4,&v) || (v&15)!=2 ||
+       ReadPcie(b,CEN_ECAM,3,4,2,&v) || (v&7) ||
+       ReadPcie(b,CEN_ECAM,3,0x18,4,&v) || (v&0xffffff))return -1;
+    b->ResetStep=2;
+    /* Reject any inherited stream. Never clear a mapping to force a reset. */
+    if(ReadCore(b,CEN_DART,0,0x200,&v) || (v&1) ||
+       ReadCore(b,CEN_DART,0,0x80,&v) || (v&0x80000000u) ||
+       ReadCore(b,CEN_DART,0,12,&v))return -1;
+    streams=v&511u;
+    if(!streams || streams>256)return -1;
+    for(sid=0;sid<streams;sid++)
+        if(ReadCore(b,CEN_DART,0,0x1000+4*sid,&v) || v ||
+           ReadCore(b,CEN_DART,0,0x1400+4*sid,&v) || v)return -1;
+    b->ResetStep=3;
+    status=ResetN1Owner();
+    b->ResetStatus=(ULONG)status;
+    if(status!=STATUS_SUCCESS)return -1;
+    /* Match the board's 50 ms release plus 100 ms pre-training settle. */
+    DelayMs(b,150);
+    b->ResetStep=4;
+    return 0;
+}
 static int Allocate(void *Context,size_t Bytes,struct cen_memory *Memory) {
     BUS_CONTEXT *b=Context;
     PHYSICAL_ADDRESS low={0},high,boundary={0},pa;ALLOCATION *a;
@@ -470,6 +531,11 @@ static VOID RecordStart(WDFDEVICE Device,BUS_CONTEXT *b,ULONG Phase,NTSTATUS Sta
     if(!NT_SUCCESS(WdfDeviceOpenRegistryKey(Device,PLUGPLAY_REGKEY_DEVICE,KEY_READ|KEY_WRITE,
         WDF_NO_OBJECT_ATTRIBUTES,&key)))return;
     (void)WdfRegistryAssignValue(key,&name,REG_BINARY,sizeof(rec),rec);
+    {
+        DECLARE_CONST_UNICODE_STRING(resetName,L"AppleCentauriBusResetV1");
+        ULONG reset[7]={0x3152424eu,b->ResetStep,b->ResetStatus,b->RomRead,b->RomStage,Phase,(ULONG)Status};
+        (void)WdfRegistryAssignValue(key,&resetName,REG_BINARY,sizeof(reset),reset);
+    }
     if(b->Pcie.snapped) {
         /* Magic CBN1, then cen_pcie.snap[16]: the state that made init recover. */
         DECLARE_CONST_UNICODE_STRING(snapName,L"AppleCentauriBusSnapV1");
@@ -747,6 +813,9 @@ NTSTATUS BusPrepare(WDFDEVICE Device,WDFCMRESLIST Raw,WDFCMRESLIST Translated) {
     if(b->Closing){
         BusMark(b,0x30,STATUS_SUCCESS);
         b->Closing=FALSE;
+        /* Only a completed release can get here. Never reuse stale link,
+         * admission or BAR state on a second prepare of the same object. */
+        RtlZeroMemory(&b->Pcie,sizeof(b->Pcie));
         b->InitialDrain=FALSE;
         b->ColdAdmitted=FALSE;
         b->Suspended=FALSE;
@@ -867,13 +936,25 @@ NTSTATUS BusPrepare(WDFDEVICE Device,WDFCMRESLIST Raw,WDFCMRESLIST Translated) {
     b->ResourcesHeld=TRUE;
     /* Pin all transport resources before the first hardware mutation. */
     WdfObjectReference(Device);
+    b->ResetStep=b->ResetStatus=0;
+    b->RomRead=b->RomStage=UINT32_MAX;
+    b->Pcie.reset_held=NULL;
     /* After a SoC sleep (or prior clamp), PERST# is held low and PORT_APPCLK
      * may be off: ask EL2 to relink before cen_pcie_init() touches ECAM. */
     {
         uint32_t pad=0;
         if(ReadPcie(b,CEN_PAD,0,0,4,&pad)==0 && (pad&15u)==2u) {
             uint32_t info[4]={0};
-            int r=Relink(b,info);
+            BOOLEAN unavailable=FALSE;
+            int r=TryRelink(b,info,&unavailable);
+            if(unavailable && b->ChipId==0x8142u && !b->Pcie.t8152 &&
+               (b->BoardId==0x24u || b->BoardId==0x26u) &&
+               RtlEqualMemory(b->WindowBases,Bases,sizeof(Bases))) {
+                /* A completed EL2 failure or exhausted budget cannot enter here.
+                 * Do not issue a second relink on the same clamped start. */
+                io.relink=NULL;
+                b->Pcie.reset_held=ResetHeld;
+            }
             b->Pcie.relinked=r==0?3u:r>0?1u:2u;
             for(i=0;i<4;i++)b->Pcie.relink_info[i]=info[i];
         }
@@ -881,8 +962,12 @@ NTSTATUS BusPrepare(WDFDEVICE Device,WDFCMRESLIST Raw,WDFCMRESLIST Translated) {
     if(cen_pcie_init(&b->Pcie,&io)){phase=1;status=STATUS_DEVICE_HARDWARE_ERROR;}
     else if(MapBar(b,0)){phase=2;status=STATUS_DEVICE_HARDWARE_ERROR;}
     else {
-        uint32_t stage;
-        if(ReadCore(b,CEN_BAR,0,0x8000,&stage) || stage!=0){phase=3;status=STATUS_DEVICE_NOT_READY;}
+        uint32_t stage=UINT32_MAX;
+        b->RomRead=(ULONG)ReadCore(b,CEN_BAR,0,0x8000,&stage);
+        b->RomStage=stage;
+        if(b->RomRead || stage!=0 || (b->ResetStep==4 && cen_pcie_cold(&b->Pcie))) {
+            phase=3;status=STATUS_DEVICE_NOT_READY;
+        }
         else {
             phase=4;status=CenPlatformProviderInitialize(&b->Provider,Device,b->Lock,&host,&config);
             b->Provider.Recover=BusRecover;b->Provider.RecoverContext=b;
