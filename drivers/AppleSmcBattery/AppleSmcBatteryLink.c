@@ -85,7 +85,9 @@ AppleSmcBatteryLinkCall(
     if (!Link->Open)
         return STATUS_DEVICE_NOT_READY;
 
-    status = AppleSmcClientCallHandle(&Link->Client, In, Out);
+    status = AppleSmcClientCallIrp(Link->Client.DeviceObject,
+                                   Link->Client.FileObject, In, Out,
+                                   APPLE_SMC_CLIENT_IOCTL_TIMEOUT_MS);
 
     if (NT_SUCCESS(status)) {
         Link->SessionUp = Out->SessionUp;
