@@ -785,8 +785,7 @@ static int InitSession(PAPPLE_PMP_DEVICE_CONTEXT ctx)
 
 /* V2, V3: private volatile SYSTEM-only marker saying one of our drivers started
  * the PMP in this boot. Kept independent of the consumed Handover record and of
- * the public Telemetry key so untrusted edits to Telemetry cannot strand a real
- * handover or invent a restart for a foreign PMP. */
+ * the public Telemetry key so edits to Telemetry cannot strand a real handover. */
 static VOID MarkStartedThisBoot(VOID)
 {
     const ULONG one = 1u;
@@ -825,6 +824,24 @@ static bool StartedThisBoot(VOID)
         ZwClose(key);
     }
     return ok;
+}
+
+/* V3: a driver from before the marker leaves none, but its telemetry of this boot says that it
+ * started the PMP. Without this look the first update from such a driver would call the PMP
+ * foreign and come up without it, instead of telling Windows that a restart is needed. */
+static bool OlderDriverStarted(VOID)
+{
+    DECLARE_CONST_UNICODE_STRING(path, PMP_SERVICE_KEY L"\\Telemetry");
+    DECLARE_CONST_UNICODE_STRING(name, L"RtkitBootStep");
+    WDFKEY key = NULL;
+    ULONG step = NTASI_RTKIT_BOOT_STEP_IDLE;
+
+    if (!NT_SUCCESS(WdfRegistryOpenKey(NULL, &path, KEY_READ, WDF_NO_OBJECT_ATTRIBUTES, &key)))
+        return false;
+    if (!NT_SUCCESS(WdfRegistryQueryULong(key, &name, &step)))
+        step = NTASI_RTKIT_BOOT_STEP_IDLE;
+    WdfRegistryClose(key);
+    return step != NTASI_RTKIT_BOOT_STEP_IDLE;
 }
 
 /* V10: serialize the live session strictly from memory (zero MMIO access so it is
@@ -885,8 +902,8 @@ static enum apple_pmp_handover_result TakeSession(PAPPLE_PMP_DEVICE_CONTEXT ctx)
     if (!running)
         ClearStartedThisBoot();
 
-    result = apple_pmp_handover_plan(running, StartedThisBoot(), have ? r : NULL, length,
-                                     ctx->Handoff->Crc32);
+    result = apple_pmp_handover_plan(running, StartedThisBoot() || OlderDriverStarted(),
+                                     have ? r : NULL, length, ctx->Handoff->Crc32);
 
     /* V4: before it is used. */
     if (key != NULL) {
