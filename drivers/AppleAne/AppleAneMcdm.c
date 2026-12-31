@@ -76,6 +76,12 @@ typedef struct _ANE_MCDM_ADAPTER {
     ANE_MCDM_WORK_ITEM WorkRing[ANE_MCDM_WORK_RING_SIZE];
     ULONG WorkHead;
     ULONG WorkTail;
+    /* The job the worker runs cannot be interrupted. All under WorkLock. */
+    BOOLEAN WorkRunning;
+    BOOLEAN WorkAborted;    /* its engine was reset: never report its fence */
+    BOOLEAN PreemptPending; /* answer this preemption when the job is done */
+    UINT PreemptFenceId;
+    UINT PreemptNode;
 } ANE_MCDM_ADAPTER;
 
 typedef struct _ANE_MCDM_PROCESS {
@@ -170,26 +176,17 @@ AneSyncNotifyCallback(_In_ PVOID Context)
 }
 
 static VOID
-AneMcdmCompleteFence(_In_ ANE_MCDM_ADAPTER *Adapter, _In_ UINT NodeOrdinal, _In_ UINT FenceId)
+AneMcdmNotify(_In_ ANE_MCDM_ADAPTER *Adapter, _Inout_ ANE_SYNC_NOTIFY_CTX *Ctx)
 {
-    if (!Adapter || !Adapter->Started || Adapter->Stopping)
-        return;
-
-    ANE_SYNC_NOTIFY_CTX ctx;
-    RtlZeroMemory(&ctx, sizeof(ctx));
-    ctx.Adapter = Adapter;
-    ctx.Data.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
-    ctx.Data.DmaCompleted.SubmissionFenceId = FenceId;
-    ctx.Data.DmaCompleted.NodeOrdinal = NodeOrdinal;
-    ctx.Data.DmaCompleted.EngineOrdinal = 0u;
-
     BOOLEAN cbRet = FALSE;
     NTSTATUS st = STATUS_UNSUCCESSFUL;
+
+    Ctx->Adapter = Adapter;
     if (Adapter->HasInterrupt && Adapter->DxgkInterface.DxgkCbSynchronizeExecution) {
         st = Adapter->DxgkInterface.DxgkCbSynchronizeExecution(
             Adapter->DxgkInterface.DeviceHandle,
             AneSyncNotifyCallback,
-            &ctx,
+            Ctx,
             0u,
             &cbRet);
     }
@@ -199,12 +196,69 @@ AneMcdmCompleteFence(_In_ ANE_MCDM_ADAPTER *Adapter, _In_ UINT NodeOrdinal, _In_
          * notify at DISPATCH_LEVEL under NotifyLock. */
         KIRQL oldIrql;
         KeAcquireSpinLock(&Adapter->NotifyLock, &oldIrql);
-        (VOID)AneSyncNotifyCallback(&ctx);
+        (VOID)AneSyncNotifyCallback(Ctx);
         KeReleaseSpinLock(&Adapter->NotifyLock, oldIrql);
     }
+}
 
-    InterlockedExchange(&Adapter->LastCompletedFence, (LONG)FenceId);
-    InterlockedIncrement(&Adapter->FencesCompleted);
+static VOID
+AneMcdmNotifyPreempted(_In_ ANE_MCDM_ADAPTER *Adapter, _In_ UINT NodeOrdinal, _In_ UINT FenceId)
+{
+    ANE_SYNC_NOTIFY_CTX ctx;
+    RtlZeroMemory(&ctx, sizeof(ctx));
+    ctx.Data.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
+    ctx.Data.DmaPreempted.PreemptionFenceId = FenceId;
+    ctx.Data.DmaPreempted.NodeOrdinal = NodeOrdinal;
+    ctx.Data.DmaPreempted.EngineOrdinal = 0u;
+    ctx.Data.DmaPreempted.LastCompletedFenceId =
+        (UINT)InterlockedCompareExchange(&Adapter->LastCompletedFence, 0, 0);
+    AneMcdmNotify(Adapter, &ctx);
+}
+
+/*
+ * The worker is done with a job. Report its fence, then a preemption that came
+ * while it ran. Both under WorkLock: a fence that Windows was told is preempted
+ * or aborted must not complete any more (bug check 0x119, invalid fence ID).
+ */
+static VOID
+AneMcdmFinishWork(_In_ ANE_MCDM_ADAPTER *Adapter, _In_ UINT NodeOrdinal, _In_ UINT FenceId)
+{
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&Adapter->WorkLock, &oldIrql);
+    BOOLEAN report = Adapter->Started && !Adapter->Stopping;
+
+    if (report && !Adapter->WorkAborted) {
+        ANE_SYNC_NOTIFY_CTX ctx;
+        RtlZeroMemory(&ctx, sizeof(ctx));
+        ctx.Data.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED;
+        ctx.Data.DmaCompleted.SubmissionFenceId = FenceId;
+        ctx.Data.DmaCompleted.NodeOrdinal = NodeOrdinal;
+        ctx.Data.DmaCompleted.EngineOrdinal = 0u;
+        AneMcdmNotify(Adapter, &ctx);
+        InterlockedExchange(&Adapter->LastCompletedFence, (LONG)FenceId);
+        InterlockedIncrement(&Adapter->FencesCompleted);
+    }
+    if (report && Adapter->PreemptPending)
+        AneMcdmNotifyPreempted(Adapter, Adapter->PreemptNode, Adapter->PreemptFenceId);
+
+    Adapter->WorkRunning = FALSE;
+    Adapter->WorkAborted = FALSE;
+    Adapter->PreemptPending = FALSE;
+    KeReleaseSpinLock(&Adapter->WorkLock, oldIrql);
+}
+
+/* Windows reset the engine: none of the jobs it had given us may complete. */
+static UINT
+AneMcdmAbortWork(_In_ ANE_MCDM_ADAPTER *Adapter)
+{
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&Adapter->WorkLock, &oldIrql);
+    Adapter->WorkTail = Adapter->WorkHead;
+    Adapter->WorkAborted = Adapter->WorkRunning;
+    Adapter->PreemptPending = FALSE;
+    UINT last = (UINT)InterlockedCompareExchange(&Adapter->LastSubmittedFence, 0, 0);
+    KeReleaseSpinLock(&Adapter->WorkLock, oldIrql);
+    return last;
 }
 
 static VOID
@@ -257,6 +311,7 @@ AneMcdmWorkerThread(_In_ PVOID StartContext)
             if (a->WorkTail != a->WorkHead) {
                 item = a->WorkRing[a->WorkTail];
                 a->WorkTail = (a->WorkTail + 1u) % ANE_MCDM_WORK_RING_SIZE;
+                a->WorkRunning = TRUE;
                 haveItem = TRUE;
             }
             KeReleaseSpinLock(&a->WorkLock, oldIrql);
@@ -273,7 +328,7 @@ AneMcdmWorkerThread(_In_ PVOID StartContext)
                     item.ExecReq.RepeatCount);
             }
 
-            AneMcdmCompleteFence(a, item.NodeOrdinal, item.FenceId);
+            AneMcdmFinishWork(a, item.NodeOrdinal, item.FenceId);
         }
 
         if (a->Stopping)
@@ -408,6 +463,9 @@ AneDdiStartDevice(
     KeClearEvent(&a->WorkEvent);
     a->WorkHead = 0u;
     a->WorkTail = 0u;
+    a->WorkRunning = FALSE;
+    a->WorkAborted = FALSE;
+    a->PreemptPending = FALSE;
 
     HANDLE threadHandle = NULL;
     NTSTATUS st = PsCreateSystemThread(&threadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL,
@@ -1347,28 +1405,20 @@ AneDdiPreemptCommand(_In_ CONST HANDLE hAdapter,
     if (!a || !pPreemptCommand)
         return STATUS_INVALID_PARAMETER;
 
-    ANE_SYNC_NOTIFY_CTX ctx;
-    RtlZeroMemory(&ctx, sizeof(ctx));
-    ctx.Adapter = a;
-    ctx.Data.InterruptType = DXGK_INTERRUPT_DMA_PREEMPTED;
-    ctx.Data.DmaPreempted.PreemptionFenceId = pPreemptCommand->PreemptionFenceId;
-    ctx.Data.DmaPreempted.NodeOrdinal = pPreemptCommand->NodeOrdinal;
-    ctx.Data.DmaPreempted.EngineOrdinal = 0u;
-    ctx.Data.DmaPreempted.LastCompletedFenceId =
-        (UINT)InterlockedCompareExchange(&a->LastCompletedFence, 0, 0);
-
-    BOOLEAN cbRet = FALSE;
-    NTSTATUS st = STATUS_UNSUCCESSFUL;
-    if (a->HasInterrupt && a->DxgkInterface.DxgkCbSynchronizeExecution) {
-        st = a->DxgkInterface.DxgkCbSynchronizeExecution(
-            a->DxgkInterface.DeviceHandle, AneSyncNotifyCallback, &ctx, 0u, &cbRet);
+    /* Jobs that wait go back to Windows, which submits them again. The one that
+     * runs ends first: we preempt at a DMA buffer boundary, as our caps say. */
+    KIRQL oldIrql;
+    KeAcquireSpinLock(&a->WorkLock, &oldIrql);
+    a->WorkTail = a->WorkHead;
+    if (a->WorkRunning && !a->WorkAborted) {
+        a->PreemptNode = pPreemptCommand->NodeOrdinal;
+        a->PreemptFenceId = pPreemptCommand->PreemptionFenceId;
+        a->PreemptPending = TRUE;
+    } else {
+        AneMcdmNotifyPreempted(a, pPreemptCommand->NodeOrdinal,
+                               pPreemptCommand->PreemptionFenceId);
     }
-    if (!NT_SUCCESS(st) || !cbRet) {
-        KIRQL oldIrql;
-        KeAcquireSpinLock(&a->NotifyLock, &oldIrql);
-        (VOID)AneSyncNotifyCallback(&ctx);
-        KeReleaseSpinLock(&a->NotifyLock, oldIrql);
-    }
+    KeReleaseSpinLock(&a->WorkLock, oldIrql);
     return STATUS_SUCCESS;
 }
 
@@ -1473,15 +1523,15 @@ AneDdiResetEngine(_In_ CONST HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE *pRese
     ANE_MCDM_ADAPTER *a = (ANE_MCDM_ADAPTER *)hAdapter;
     if (!a || !pResetEngine)
         return STATUS_INVALID_PARAMETER;
-    pResetEngine->LastAbortedFenceId =
-        (UINT)InterlockedCompareExchange(&a->LastSubmittedFence, 0, 0);
+    pResetEngine->LastAbortedFenceId = AneMcdmAbortWork(a);
     return STATUS_SUCCESS;
 }
 
 static NTSTATUS
 AneDdiResetFromTimeout(_In_ CONST HANDLE hAdapter)
 {
-    UNREFERENCED_PARAMETER(hAdapter);
+    if (hAdapter)
+        (VOID)AneMcdmAbortWork((ANE_MCDM_ADAPTER *)hAdapter);
     return STATUS_SUCCESS;
 }
 
