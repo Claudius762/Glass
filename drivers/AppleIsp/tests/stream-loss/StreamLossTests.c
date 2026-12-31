@@ -16,7 +16,9 @@
  *   a picture is copied out of a buffer the restart has freed;
  *   the pin closes meanwhile: a deadlock, or a restart for a pin that is gone;
  *   the restart fails half-way: no second try, or a pin that cannot be closed
- *     or opened again.
+ *     or opened again;
+ *   it asks for memory in one run, which Windows may have to search for, or
+ *     takes pages that lie apart for one run.
  *
  * Threads: the program (0), the worker that processes the pin and the driver's
  * service thread.  One runs at a time.  It hands over where it waits, and
@@ -26,6 +28,8 @@
 #include "AppleIsp.h"
 #include <pthread.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #define MS 10000ull
 #define THREADS 8
@@ -343,16 +347,133 @@ NTSTATUS KeDelayExecutionThread(int M, BOOLEAN A, PLARGE_INTEGER I)
 
 /* ----------------------------------------------------------------- memory */
 
-static int g_surfaces; /* contiguous allocations that are still there */
+static int g_surfaces; /* allocations that are still there */
+static unsigned g_runs; /* how often it asked for one run of memory */
 PVOID MmAllocateContiguousMemorySpecifyCache(SIZE_T S, PHYSICAL_ADDRESS L, PHYSICAL_ADDRESS H, PHYSICAL_ADDRESS B, int C)
 {
     PVOID p = malloc(S);
     CHECK(p != NULL);
     g_surfaces++;
+    g_runs++;
     point();
     return p;
 }
 VOID MmFreeContiguousMemorySpecifyCache(PVOID P, SIZE_T S, int C) { point(); CHECK(P != NULL); g_surfaces--; memset(P, 0xdd, S); free(P); }
+
+/*
+ * Memory whose pages lie apart: runs of one to four 16 KiB chunks.  A physical
+ * address is an address in g_ram; what the driver maps is a second view of the
+ * same pages, in order.
+ */
+#define CHUNK 0x4000u
+#define CHUNKS 0x8000u /* 512 MiB, used as far as needed */
+#define PER_CHUNK (CHUNK / PAGE_SIZE)
+struct _MDL { ULONG Bytes; bool Freed; PVOID View; PFN_NUMBER Pfn[]; };
+static PUCHAR g_ram;
+static int g_ram_fd;
+static bool g_ram_used[CHUNKS];
+/* What Windows answers to one request in so many (0: always as asked). */
+static unsigned g_no_pages, g_no_view, g_bad_pages, g_no_map;
+
+static bool one_in(unsigned n) { return n != 0u && rnd() % n == 0u; }
+static void ram_init(void)
+{
+    PUCHAR p;
+
+    g_ram_fd = memfd_create("ram", 0);
+    CHECK(g_ram_fd >= 0 && ftruncate(g_ram_fd, (off_t)CHUNKS * CHUNK) == 0);
+    p = mmap(NULL, (size_t)CHUNKS * CHUNK + CHUNK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(p != MAP_FAILED);
+    p = (PUCHAR)(((uintptr_t)p + CHUNK - 1u) & ~(uintptr_t)(CHUNK - 1u));
+    g_ram = mmap(p, (size_t)CHUNKS * CHUNK, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, g_ram_fd, 0);
+    CHECK(g_ram == p);
+}
+PMDL MmAllocatePagesForMdlEx(PHYSICAL_ADDRESS L, PHYSICAL_ADDRESS H, PHYSICAL_ADDRESS Skip,
+                             SIZE_T Total, int C, ULONG Flags)
+{
+    const ULONG chunks = (ULONG)(Total / CHUNK);
+    unsigned at = 0, group = 0;
+    PMDL m;
+
+    point();
+    CHECK(g_threads[g_me].spin == 0 && Total != 0u && Total % CHUNK == 0u && Skip.QuadPart == CHUNK);
+    /* Without these Windows gives single pages, or fewer than asked for. */
+    CHECK(Flags == (MM_ALLOCATE_REQUIRE_CONTIGUOUS_CHUNKS | MM_ALLOCATE_FULLY_REQUIRED));
+    if (one_in(g_no_pages))
+        return NULL;
+    m = malloc(sizeof(*m) + chunks * PER_CHUNK * sizeof(m->Pfn[0]));
+    CHECK(m != NULL);
+    m->Bytes = (ULONG)Total;
+    m->Freed = false;
+    m->View = NULL;
+    for (ULONG i = 0; i < chunks; ++i) {
+        if (group == 0u || at + 1u == CHUNKS || g_ram_used[at + 1u]) {
+            /* the first free chunk that leaves the one before it free */
+            group = 1u + rnd() % 4u;
+            for (at = 1u; at < CHUNKS && (g_ram_used[at] || g_ram_used[at - 1u]); ++at)
+                ;
+            CHECK(at < CHUNKS);
+        } else {
+            ++at;
+        }
+        group--;
+        g_ram_used[at] = true;
+        memset(g_ram + (size_t)at * CHUNK, 0, CHUNK);
+        for (ULONG p = 0; p < PER_CHUNK; ++p)
+            m->Pfn[i * PER_CHUNK + p] = ((uintptr_t)g_ram + (size_t)at * CHUNK) / PAGE_SIZE + p;
+    }
+    if (one_in(g_bad_pages)) {
+        ULONG i = rnd() % (chunks * PER_CHUNK - 1u);
+        PFN_NUMBER p = m->Pfn[i];
+        m->Pfn[i] = m->Pfn[i + 1u];
+        m->Pfn[i + 1u] = p;
+    }
+    g_surfaces++;
+    point();
+    return m;
+}
+VOID MmFreePagesFromMdl(PMDL M)
+{
+    point();
+    CHECK(!M->Freed && M->View == NULL);
+    for (ULONG i = 0; i < M->Bytes / PAGE_SIZE; ++i) {
+        PUCHAR page = (PUCHAR)(uintptr_t)(M->Pfn[i] * PAGE_SIZE);
+        memset(page, 0xdd, PAGE_SIZE);
+        g_ram_used[(size_t)(page - g_ram) / CHUNK] = false;
+    }
+    M->Freed = true;
+    g_surfaces--;
+}
+VOID ExFreePool(PVOID P) { CHECK(((PMDL)P)->Freed); free(P); }
+ULONG MmGetMdlByteCount(PMDL M) { return M->Bytes; }
+PFN_NUMBER *MmGetMdlPfnArray(PMDL M) { CHECK(!M->Freed); return M->Pfn; }
+PVOID MmMapLockedPagesSpecifyCache(PMDL M, int Mode, int C, PVOID At, ULONG BugCheck, ULONG Priority)
+{
+    PUCHAR v;
+
+    point();
+    CHECK(!M->Freed && M->View == NULL && Mode == KernelMode && C == MmCached && BugCheck == FALSE);
+    if (one_in(g_no_view))
+        return NULL;
+    v = mmap(NULL, M->Bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(v != MAP_FAILED);
+    for (ULONG i = 0, n; i < M->Bytes / PAGE_SIZE; i += n) {
+        for (n = 1u; i + n < M->Bytes / PAGE_SIZE && M->Pfn[i + n] == M->Pfn[i] + n; ++n)
+            ;
+        CHECK(mmap(v + (size_t)i * PAGE_SIZE, (size_t)n * PAGE_SIZE, PROT_READ | PROT_WRITE,
+                   MAP_SHARED | MAP_FIXED, g_ram_fd,
+                   (off_t)(M->Pfn[i] * PAGE_SIZE - (uintptr_t)g_ram)) != MAP_FAILED);
+    }
+    M->View = v;
+    return v;
+}
+VOID MmUnmapLockedPages(PVOID P, PMDL M)
+{
+    point();
+    CHECK(P != NULL && P == M->View);
+    CHECK(munmap(P, M->Bytes) == 0);
+    M->View = NULL;
+}
 PVOID MmAllocateContiguousMemory(SIZE_T S, PHYSICAL_ADDRESS H) { abort(); }
 VOID MmFreeContiguousMemory(PVOID P) { abort(); }
 PHYSICAL_ADDRESS MmGetPhysicalAddress(PVOID P) { PHYSICAL_ADDRESS a = { (LONGLONG)(uintptr_t)P }; return a; }
@@ -373,30 +494,43 @@ VOID RtlCopyMemory(PVOID To, const void *From, SIZE_T Size)
 }
 
 /* The DART: what the firmware may reach. */
-static struct map { ULONGLONG iova, size; PUCHAR at; } g_maps[4096];
+static PUCHAR g_dart[0x100000000ull / CHUNK];
 static int g_map_count;
 static NTSTATUS dart_map(APPLE_ISP_DIRECT_STATE *s, ULONGLONG iova, ULONGLONG phys, ULONGLONG size, ULONGLONG flags)
 {
-    CHECK(g_map_count < (int)RTL_NUMBER_OF(g_maps));
-    g_maps[g_map_count++] = (struct map){ iova, size, (PUCHAR)(uintptr_t)phys };
+    CHECK(size != 0u && (iova | phys | size) % CHUNK == 0u && iova + size <= 0x100000000ull);
+    /* no table left; only for the pages that lie apart */
+    if (phys - (uintptr_t)g_ram < (ULONGLONG)CHUNKS * CHUNK && one_in(g_no_map))
+        return STATUS_INSUFFICIENT_RESOURCES;
+    for (ULONGLONG at = 0; at < size; at += CHUNK) {
+        CHECK(g_dart[(iova + at) / CHUNK] == NULL);
+        g_dart[(iova + at) / CHUNK] = (PUCHAR)(uintptr_t)(phys + at);
+        g_map_count++;
+    }
     return STATUS_SUCCESS;
 }
 static VOID dart_unmap(APPLE_ISP_DIRECT_STATE *s, ULONGLONG iova, ULONGLONG size)
 {
-    for (int i = 0; i < g_map_count; )
-        if (g_maps[i].iova >= iova && g_maps[i].iova < iova + size)
-            g_maps[i] = g_maps[--g_map_count];
-        else
-            ++i;
+    for (ULONGLONG at = 0; at < size; at += CHUNK)
+        if (g_dart[(iova + at) / CHUNK] != NULL) {
+            g_dart[(iova + at) / CHUNK] = NULL;
+            g_map_count--;
+        }
 }
 static VOID dart_nop(APPLE_ISP_DIRECT_STATE *s) { }
+static void dart_reach(ULONGLONG iova, ULONGLONG size)
+{
+    for (ULONGLONG p = iova / CHUNK; p <= (iova + size - 1u) / CHUNK; ++p)
+        if (p >= RTL_NUMBER_OF(g_dart) || g_dart[p] == NULL)
+            fail("the firmware reaches memory that is not mapped");
+}
+/* What the firmware reads or writes at once lies in one chunk, or in one run. */
 static PUCHAR dart(ULONGLONG iova, ULONGLONG size)
 {
-    for (int i = 0; i < g_map_count; ++i)
-        if (iova >= g_maps[i].iova && iova + size <= g_maps[i].iova + g_maps[i].size)
-            return g_maps[i].at + (iova - g_maps[i].iova);
-    fail("the firmware reaches memory that is not mapped");
-    return NULL;
+    dart_reach(iova, size);
+    for (ULONGLONG p = iova / CHUNK; p < (iova + size - 1u) / CHUNK; ++p)
+        CHECK(g_dart[p + 1u] == g_dart[p] + CHUNK);
+    return g_dart[iova / CHUNK] + iova % CHUNK;
 }
 
 /* -------------------------------------------------- registers of the ISP */
@@ -670,7 +804,7 @@ static void fw_memory(void)
             return;
         m.arg[0] &= ~(uint64_t)NTASI_ISP_IPC_FLAG_MASK;
         CHECK(m.arg[0] != 0u);
-        (void)dart(m.arg[0], fw.asked_size[fw.answers]);
+        dart_reach(m.arg[0], fw.asked_size[fw.answers]);
         if (fw.log == 0u)
             fw.log = m.arg[0];
         else if (fw.lists == 0u)
@@ -688,7 +822,9 @@ static void fw_memory(void)
         }
     }
     if (fw.wants != 0 && fw.asked == 0 && g_now >= fw.ask_at) {
-        ULONG size = fw.log == 0u ? 0x8000u : fw.lists == 0u ? NTASI_ISP_SM_BT_SURFACE_SIZE : 0x10000u;
+        /* some more than 1 MiB: those the driver itself does not map */
+        ULONG size = fw.log == 0u ? 0x8000u : fw.lists == 0u ? NTASI_ISP_SM_BT_SURFACE_SIZE :
+                     fw.wants % 3 == 0 ? 0x10a000u : 0x10000u;
 
         fw.asked_size[fw.cursor[NTASI_ISP_CHAN_SHAREDMALLOC]] = size;
         if (fw_send(NTASI_ISP_CHAN_SHAREDMALLOC, 0u, size,
@@ -975,7 +1111,8 @@ static void begin(const char *name, unsigned seed, unsigned preempt)
     g_polite = true;
     g_reading = true;
     g_worker_stop = false;
-    g_boots = g_delivered = 0u;
+    g_boots = g_delivered = g_runs = 0u;
+    g_no_pages = g_no_view = g_bad_pages = g_no_map = 0u;
     g_dev = &device;
     memset(g_dev, 0, sizeof(*g_dev));
     g_ks_device.Context = g_dev;
@@ -1098,6 +1235,55 @@ static void healthy(unsigned seed, unsigned preempt)
     CHECK(g_boots == 2u);
     CHECK(g_dev->Telemetry.StreamsLost == 0u && g_dev->Telemetry.StreamsRestarted == 0u);
     CHECK(g_dev->Telemetry.CommandTimeouts == 0u && !g_dev->Direct.AneFailed);
+    end();
+}
+/* Memory in one run is slow to find, and not needed for a stream. */
+static void no_long_runs(unsigned seed, unsigned preempt)
+{
+    unsigned runs;
+
+    begin("a stream without memory in one run", seed, preempt);
+    CHECK(NT_SUCCESS(open_camera()));
+    CHECK(close_camera() < 300u);
+    runs = g_runs;
+    again();
+    CHECK(g_runs == runs);
+    CHECK(g_runs == g_boots * 2u); /* the mailbox and the data of the firmware */
+    for (ULONG i = 0; i < g_dev->SharedSurfaceCount; ++i) {
+        const NTASI_ISP_SURFACE *sf = &g_dev->SharedSurface[i];
+        ULONGLONG *phys, size;
+        ULONG pages;
+
+        CHECK(sf->Pages != NULL && (sf->Virtual != NULL) == (sf->Size <= 0x100000u));
+        for (ULONGLONG at = 0; sf->Virtual != NULL && at < sf->Size; at += CHUNK) {
+            /* the driver and the firmware see the same byte */
+            ((PUCHAR)sf->Virtual)[at + 5u] ^= 0x5au;
+            CHECK(((PUCHAR)sf->Virtual)[at + 5u] == dart(sf->Iova + at, CHUNK)[5]);
+            ((PUCHAR)sf->Virtual)[at + 5u] ^= 0x5au;
+        }
+        /* and so does the neural engine */
+        g_dev->Direct.SharedId[i] = 100u + i;
+        CHECK(NT_SUCCESS(AppleIspAneGetSurface(g_dev, 100u + i, &phys, &pages, &size)));
+        CHECK(size == sf->Size && pages == size / CHUNK);
+        for (ULONG p = 0; p < pages; ++p)
+            CHECK((PUCHAR)(uintptr_t)phys[p] == g_dart[sf->Iova / CHUNK + p]);
+        ExFreePoolWithTag(phys, APPLE_ANE_PEER_POOL_TAG);
+    }
+    end();
+}
+/* No such pages, no addresses for them, others than asked for, or the DART does
+ * not take them: one run each, the old way. */
+static void short_of_pages(unsigned seed, unsigned preempt)
+{
+    begin("a machine that is short of memory", seed, preempt);
+    g_no_pages = rnd() % 4u;
+    g_no_view = rnd() % 4u;
+    g_bad_pages = rnd() % 4u;
+    g_no_map = 2u + rnd() % 9u;
+    again();
+    again();
+    CHECK(g_runs > g_boots * 2u);
+    CHECK(g_dev->Telemetry.StreamsLost == 0u && g_dev->Telemetry.CommandTimeouts == 0u);
     end();
 }
 /* CH_START takes as long as the firmware needs for its buffers. */
@@ -1323,7 +1509,7 @@ static void two_at_once(unsigned seed, unsigned preempt)
 int main(int argc, char **argv)
 {
     static void (*const cases[])(unsigned, unsigned) = {
-        healthy, slow_start, one_loss, for_good, restart_fails, meanwhile, any_moment,
+        healthy, no_long_runs, short_of_pages, slow_start, one_loss, for_good, restart_fails, meanwhile, any_moment,
         two_at_once,
     };
     static const unsigned often[] = { 0u, 200u, 20u, 5u };
@@ -1331,6 +1517,7 @@ int main(int argc, char **argv)
     unsigned last = argc > 2 ? (unsigned)atoi(argv[2]) : 20u;
     unsigned runs = 1u;
 
+    ram_init();
     far_apart(first, often[first % RTL_NUMBER_OF(often)]);
     for (unsigned seed = first; seed <= last; ++seed)
         for (unsigned c = 0; c < RTL_NUMBER_OF(cases); ++c) {

@@ -72,12 +72,15 @@ says which one is doing the work.
 ### How long a start may take
 
 `CH_START` is answered only after the firmware has started its whole pipeline.
-Meanwhile it asks for dozens of buffers, 16 KiB to 8 MiB each, and the driver has to find
-contiguous memory for them, which takes longer on a machine that has been in
-use for a while. So the 3 s limit of a command counts from the last buffer the
-firmware got, and 15 s is the limit for the whole start. Firmware that is dead
-still ends the start after 3 s. The log has one line per start: `CH_START ms=`
-(all of it) `sm=` (buffers) `smms=` (time spent on them), in hex.
+Meanwhile it asks for dozens of buffers, 16 KiB to 8 MiB each. The driver gives
+it single 16 KiB pages, which the DART makes one buffer of: to find 256 KiB in
+one run Windows may have to search all memory, and that took 5 s of one start.
+Only without such pages it still asks for a run. The 3 s limit of a command therefore counts from the last buffer
+the firmware got, and 15 s is the limit for the whole start. Firmware that is
+dead still ends the start after 3 s. The log has one line per start:
+`CH_START ms=` (all of it) `sm=` (buffers) `smms=` (time spent on them) `bufms=`
+(time spent on the stream's own buffers before) `nopages=` (how often there were
+no pages), in hex.
 
 ### When the firmware stops
 

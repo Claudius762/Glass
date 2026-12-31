@@ -199,6 +199,8 @@ typedef struct _APPLE_ISP_DIRECT_STATE {
     /* SHAREDMALLOC work done while a command waited, for the CH_START line. */
     ULONG SmAllocCount;
     ULONGLONG SmAlloc100ns;
+    ULONGLONG StreamAlloc100ns; /* for the buffers of the last stream */
+    ULONG PagesRefused;         /* surfaces Windows had no loose pages for */
     ULONG DartErrGlobal[3];
     ULONG DartErrAddrLo[3];
 } APPLE_ISP_DIRECT_STATE;
@@ -388,6 +390,12 @@ _IRQL_requires_max_(PASSIVE_LEVEL)
 NTSTATUS AppleIspDirectSurfaceCreate(_Inout_ struct _NTASI_ISP_DEVICE *Device,
                                      _In_ ULONGLONG Size,
                                      _Out_ struct _NTASI_ISP_SURFACE *Surface);
+
+/* Not in one physical run (Physical stays 0) unless memory pages are short. */
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS AppleIspDirectSurfaceCreateMapped(_Inout_ struct _NTASI_ISP_DEVICE *Device,
+                                           _In_ ULONGLONG Size,
+                                           _Out_ struct _NTASI_ISP_SURFACE *Surface);
 
 VOID AppleIspDirectSurfaceDestroy(_Inout_ struct _NTASI_ISP_DEVICE *Device,
                                   _Inout_ struct _NTASI_ISP_SURFACE *Surface);

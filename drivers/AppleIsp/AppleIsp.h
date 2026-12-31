@@ -272,7 +272,8 @@ typedef struct _NTASI_ISP_SURFACE {
     PVOID Virtual;         /* aligned system VA handed to the caller */
     PVOID Allocation;      /* what MmFreeContiguousMemory* must be given */
     SIZE_T AllocationSize;
-    PHYSICAL_ADDRESS Physical; /* of Virtual, 16 KiB aligned */
+    PMDL Pages;            /* or: DART pages that do not lie in one run */
+    PHYSICAL_ADDRESS Physical; /* of Virtual, 16 KiB aligned; 0 with Pages */
     ULONGLONG Iova;
     ULONGLONG Size;        /* rounded up to a DART page */
     BOOLEAN Mapped;
