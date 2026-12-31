@@ -8,6 +8,7 @@
  *     first picture, a stream that was just started;
  *   it restarts a camera that is broken for good again and again, or gives up
  *     for ever after a few deaths far apart;
+ *   it takes a firmware that is slow to start for a dead one;
  *   it sends commands to a dead firmware, which cost 3 s each, or leaves a
  *     living one streaming because it still takes it for dead;
  *   it touches a register of the ISP while that has no power (the machine is
@@ -456,6 +457,9 @@ static struct {
     int start_dies;     /* so many CH_START are never answered, -1: all */
     int bring_fails;    /* so many bring-ups fail, -1: all */
     unsigned first_ms;  /* until the first picture */
+    /* CH_START: so many buffers it asks for, one every so many ms (0: 3 at
+     * once), and after so many of them it dies (0: never). */
+    unsigned asks, ask_ms, asks_until;
 } g_fault;
 
 static struct {
@@ -467,6 +471,8 @@ static struct {
     int asked;          /* and sent, not answered yet */
     ULONG asked_size[RING_MESSAGES];
     uint32_t answers;   /* the slot of the next answer */
+    unsigned got;       /* buffers of this CH_START */
+    ULONGLONG ask_at;   /* the next request not before this */
     struct ntasi_isp_buflist_entry has[64];
     unsigned count, pictures;
 } fw;
@@ -620,7 +626,9 @@ static void fw_command(void)
                 g_broke_at = g_now;
                 return;
             }
-            fw.wants = 3; /* buffers of its own, answered while CH_START waits */
+            /* buffers of its own, answered while CH_START waits */
+            fw.wants = g_fault.asks != 0u ? (int)g_fault.asks : 3;
+            fw.got = 0u;
             fw.next = g_now + 60u * MS;
             break;
         case NTASI_ISP_CMD_CH_STOP:
@@ -669,8 +677,17 @@ static void fw_memory(void)
             fw.lists = m.arg[0];
         fw.answers = ntasi_isp_channel_next_cursor(fw.answers, RING_MESSAGES);
         fw.asked--;
+        if (fw.op == NTASI_ISP_CMD_CH_START && g_fault.asks != 0u) {
+            fw.ask_at = g_now + g_fault.ask_ms * MS;
+            if (++fw.got == g_fault.asks_until) {
+                fw.broken = true;
+                fw.alive = false;
+                g_broke_at = g_now;
+                return;
+            }
+        }
     }
-    if (fw.wants != 0 && fw.asked == 0) {
+    if (fw.wants != 0 && fw.asked == 0 && g_now >= fw.ask_at) {
         ULONG size = fw.log == 0u ? 0x8000u : fw.lists == 0u ? NTASI_ISP_SM_BT_SURFACE_SIZE : 0x10000u;
 
         fw.asked_size[fw.cursor[NTASI_ISP_CHAN_SHAREDMALLOC]] = size;
@@ -1083,6 +1100,42 @@ static void healthy(unsigned seed, unsigned preempt)
     CHECK(g_dev->Telemetry.CommandTimeouts == 0u && !g_dev->Direct.AneFailed);
     end();
 }
+/* CH_START takes as long as the firmware needs for its buffers. */
+static void slow_start(unsigned seed, unsigned preempt)
+{
+    ULONGLONG start;
+
+    begin("a start that takes its time", seed, preempt);
+    g_fault.asks = 30u + rnd() % 40u;
+    g_fault.ask_ms = 120u + rnd() % 60u; /* 3.6 s to 12.6 s */
+    start = g_now;
+    CHECK(NT_SUCCESS(open_camera()));
+    CHECK(g_now - start > 3500u * MS);
+    works_soon(false);
+    CHECK(g_dev->Telemetry.CommandTimeouts == 0u && !g_dev->Direct.AneFailed && g_boots == 1u);
+    CHECK(close_camera() < 300u);
+
+    /* It dies half-way: 3 s after its last buffer that is over. */
+    g_fault.asks_until = 1u + rnd() % 20u;
+    g_broke_at = 0u;
+    CHECK(!NT_SUCCESS(open_camera()));
+    CHECK(g_broke_at != 0u && g_now - g_broke_at > 2900u * MS && g_now - g_broke_at < 3500u * MS);
+    CHECK(g_dev->Telemetry.CommandTimeouts == 1u);
+    (void)close_camera();
+
+    /* It asks for ever. */
+    g_fault.asks_until = 0u;
+    g_fault.asks = 100000u;
+    g_fault.ask_ms = 400u;
+    g_polite = false; /* it is alive, but it does not listen */
+    start = g_now;
+    CHECK(!NT_SUCCESS(open_camera()));
+    CHECK(g_now - start > 14000u * MS && g_now - start < 17000u * MS);
+    CHECK(g_dev->Telemetry.CommandTimeouts == 1u); /* counted per firmware */
+    (void)close_camera();
+    again();
+    end();
+}
 static void one_loss(unsigned seed, unsigned preempt)
 {
     ULONGLONG gap;
@@ -1270,7 +1323,7 @@ static void two_at_once(unsigned seed, unsigned preempt)
 int main(int argc, char **argv)
 {
     static void (*const cases[])(unsigned, unsigned) = {
-        healthy, one_loss, for_good, restart_fails, meanwhile, any_moment,
+        healthy, slow_start, one_loss, for_good, restart_fails, meanwhile, any_moment,
         two_at_once,
     };
     static const unsigned often[] = { 0u, 200u, 20u, 5u };

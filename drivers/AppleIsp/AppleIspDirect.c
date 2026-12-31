@@ -704,6 +704,7 @@ static VOID DirectHandleSharedMalloc(_Inout_ PNTASI_ISP_DEVICE Device,
     NTASI_ISP_SURFACE surf;
     APPLE_ISP_CHUNK_LIST chunks;
     NTSTATUS st;
+    ULONGLONG start100ns = KeQueryInterruptTime();
     BOOLEAN needsCpuVa = (reqType == 0x4c4f47ULL) ||
                          (reqType == 0x4d495343ULL && reqSize <= 0x100000ULL) ||
                          (reqSize <= 0x100000ULL);
@@ -750,6 +751,7 @@ static VOID DirectHandleSharedMalloc(_Inout_ PNTASI_ISP_DEVICE Device,
     }
 
     s->SmAllocCount++;
+    s->SmAlloc100ns += KeQueryInterruptTime() - start100ns;
     if (reqType == 0x4c4f47ULL) { /* "LOG" */
         s->LogVirt = surf.Virtual;
         s->LogIova = surf.Iova;
@@ -1023,8 +1025,13 @@ NTSTATUS AppleIspDirectCommandSend(_Inout_ PNTASI_ISP_DEVICE Device,
     AppleIspDirectRingDoorbell(Device, mut);
 
     NTSTATUS status = STATUS_IO_TIMEOUT;
-    ULONGLONG start100ns = KeQueryInterruptTime();
-    ULONGLONG deadline100ns = start100ns + (ULONGLONG)NTASI_ISP_CISP_TIMEOUT_MS * 10000ULL;
+    const BOOLEAN chStart = Device->Direct.LastCispOpcode == NTASI_ISP_CMD_CH_START;
+    const ULONGLONG limit100ns = (ULONGLONG)NTASI_ISP_CISP_TIMEOUT_MS * 10000ULL;
+    const ULONG smFirst = Device->Direct.SmAllocCount;
+    const ULONGLONG sm100ns = Device->Direct.SmAlloc100ns;
+    const ULONGLONG start100ns = KeQueryInterruptTime();
+    ULONGLONG deadline100ns = start100ns + limit100ns;
+    ULONG smSeen = smFirst;
     ULONG spins = 0;
     for (;;) {
         /* Before the look: this thread may not have run for a long time. */
@@ -1038,14 +1045,37 @@ NTSTATUS AppleIspDirectCommandSend(_Inout_ PNTASI_ISP_DEVICE Device,
         if (late)
             break;
         AppleIspDirectServiceChannels(Device);
-        if (b->WdtKick && Device->Direct.LastCispOpcode == NTASI_ISP_CMD_CH_START)
+        if (chStart && b->WdtKick)
             b->WdtKick(Device);
+        if (chStart && Device->Direct.SmAllocCount != smSeen) {
+            /*
+             * It got a buffer and goes on, so it is alive, and the next
+             * request is likely to follow at once: look fast again.
+             */
+            const ULONGLONG last100ns = start100ns +
+                (ULONGLONG)NTASI_ISP_CH_START_LIMIT_MS * 10000ULL;
+            smSeen = Device->Direct.SmAllocCount;
+            spins = 0;
+            deadline100ns = KeQueryInterruptTime() + limit100ns;
+            if (deadline100ns > last100ns)
+                deadline100ns = last100ns;
+        }
         if (spins < 10u) {
             KeStallExecutionProcessor(200u);
             spins++;
         } else {
             AppleIspDelayMs(1);
         }
+    }
+
+    if (chStart) {
+        APPLE_ISP_DIRECT_STATE *s = &Device->Direct;
+        AppleIspDirectLogStr(s, "CH_START ms=0x");
+        AppleIspDirectLogHex(s, (KeQueryInterruptTime() - start100ns) / 10000ULL);
+        AppleIspDirectLogStr(s, " sm=0x"); AppleIspDirectLogHex(s, s->SmAllocCount - smFirst);
+        AppleIspDirectLogStr(s, " smms=0x");
+        AppleIspDirectLogHex(s, (s->SmAlloc100ns - sm100ns) / 10000ULL);
+        AppleIspDirectLogStr(s, "\n");
     }
 
     if (NT_SUCCESS(status)) {

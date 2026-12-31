@@ -110,6 +110,16 @@ Interrupt 569 is connected but has never been observed to fire on this machine,
 so a 4 ms poll is what actually drains `BUF_T2H`; `PollTimerActive` in telemetry
 says which one is doing the work.
 
+### How long a start may take
+
+`CH_START` is answered only after the firmware has started its whole pipeline.
+Meanwhile it asks for dozens of buffers, 16 KiB to 8 MiB each, and the driver has to find
+contiguous memory for them, which takes longer on a machine that has been in
+use for a while. So the 3 s limit of a command counts from the last buffer the
+firmware got, and 15 s is the limit for the whole start. Firmware that is dead
+still ends the start after 3 s. The log has one line per start: `CH_START ms=`
+(all of it) `sm=` (buffers) `smms=` (time spent on them), in hex.
+
 ### When the firmware stops
 
 Firmware that dies under a stream says nothing: the pictures just stop. The
