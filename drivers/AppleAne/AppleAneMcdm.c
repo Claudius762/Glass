@@ -571,6 +571,8 @@ AneDdiStopDevice(_In_ PVOID MiniportDeviceContext)
      * is dequeued, and an aborted burst cannot report a fence.
      */
     AneMcdmBeginStop(a);
+    if (a->Hw)
+        AneHwRequestStop(a->Hw);
     KeSetEvent(&a->StopEvent, IO_NO_INCREMENT, FALSE);
 
     /* The ISP lets go of its endpoint while this engine is still up. */
