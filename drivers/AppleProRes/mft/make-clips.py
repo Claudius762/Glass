@@ -15,7 +15,7 @@ import numpy as np
 FFMPEG = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
 # H.273 code points -> Media Foundation's numbers (mfobjects.h)
 SDR = (2, 5, 1)         # BT.709, BT.709, BT.709
-SD = (4, 5, 2)          # SMPTE 170M, BT.709, BT.601
+SD = (5, 5, 2)          # SMPTE 170M, BT.709, BT.601
 HDR = (9, 15, 4)        # BT.2020, ST 2084, BT.2020 (10 bits)
 
 TAGS = {SDR: ("bt709", "bt709", "bt709"), SD: ("smpte170m", "bt709", "smpte170m"), HDR: ("bt2020", "smpte2084", "bt2020nc")}
