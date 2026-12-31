@@ -48,11 +48,6 @@ INTERMEDIATE_CER = "OEM_Intermediate_Cert_2017.cer"
 
 SKIP_SCAN_DIRS = {"wdk-clang-include", "logs", "__pycache__", ".git", ".svn"}
 PRIVATE_KEY_SUFFIXES = {".pfx", ".p12", ".key", ".pem", ".jks"}
-CENTAURI_BUNDLE_SUBDIRS = (
-    "AppleCentauriBus",
-    "AppleCentauriWifi",
-    "AppleCentauriBluetooth",
-)
 
 
 class BatchSignError(RuntimeError):
@@ -757,29 +752,13 @@ def _discover_dirs_for_sku(
 
     for drv in drivers:
         canonical = profile["driver_dirs"][drv]
-        if drv == "centauri-wireless":
-            bundle_found: list[tuple[Path, str | None]] = []
-            for base in search_bases:
-                cw_root = base / "centauri-wireless"
-                if cw_root.is_dir():
-                    sub_hits = [
-                        (cw_root / sub, sub)
-                        for sub in CENTAURI_BUNDLE_SUBDIRS
-                        if _list_direct_infs(cw_root / sub)
-                    ]
-                    if len(sub_hits) == len(CENTAURI_BUNDLE_SUBDIRS):
-                        bundle_found = sub_hits
-                        break
-                direct_hits = [
-                    (base / sub, sub)
-                    for sub in CENTAURI_BUNDLE_SUBDIRS
-                    if _list_direct_infs(base / sub)
-                ]
-                if len(direct_hits) == len(CENTAURI_BUNDLE_SUBDIRS):
-                    bundle_found = direct_hits
+        packages = profile["installer_packages"][drv]
+        if len(packages) > 1:
+            # Accept nested profile builds or flat, already split packages.
+            for folder in (parent for base in search_bases for parent in (base / drv, base)):
+                if all(_list_direct_infs(folder / name) for name in packages):
+                    resolved.extend((folder / name, name) for name in packages)
                     break
-            if bundle_found:
-                resolved.extend(bundle_found)
             else:
                 missing.append(drv)
             continue
@@ -798,6 +777,16 @@ def _discover_dirs_for_sku(
             if hit is not None:
                 break
         if hit is not None:
+            # A stale shared build directory must not silently switch a SKU
+            # back to DXVK, or pair a fresh kernel with an incomplete UMD.
+            if drv == "agx-wddm":
+                check = subprocess.run(
+                    [sys.executable, str(REPO_ROOT / "drivers/AppleAgxWddm/render_inf.py"),
+                     os.environ.get("AGX_WDDM_D3D11_BACKEND", "native"), "--check", str(hit)],
+                    capture_output=True, text=True,
+                )
+                if check.returncode:
+                    raise BatchSignError(f"{sku} AGX package {hit}: {check.stderr.strip()}")
             resolved.append((hit, canonical))
         else:
             missing.append(f"{drv} (expected {canonical})")

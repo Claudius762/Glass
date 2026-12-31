@@ -723,10 +723,11 @@ static SIZE_T AgxwComputeDynamicApertureSize(PDEVICE_OBJECT PhysicalDeviceObject
  * Windows Settings -> System -> About (AboutSettingsHandlers.dll) skips any
  * DXGI adapter with DedicatedVideoMemory == 0, and games/engines check
  * DedicatedVideoMemory for texture-budget / VRAM-minimum gates. Default scales
- * proportionally to unified OS RAM aligned to 64 MiB: 50% on >= 16 GiB Macs
- * (25% on < 16 GiB to preserve OS headroom), clamped [512 MiB, 32 GiB] and
- * capped at ApertureSegmentSize; override via driver-key DWORD
- * AgxwUmaDedicatedVramMb (0 disables). */
+ * proportionally to unified OS RAM aligned to 64 MiB: 50% on >= 24 GiB Macs
+ * and 25% capped at 4 GiB on < 24 GiB Macs (accounting for ~1.8x 4K->16K UMA
+ * shadow-slab amplification so AAA titles do not exhaust physical RAM and
+ * crash DWM), clamped [512 MiB, 32 GiB] and capped at ApertureSegmentSize;
+ * override via driver-key DWORD AgxwUmaDedicatedVramMb (0 disables). */
 static SIZE_T AgxwComputeUmaDedicatedVramSize(
     PDEVICE_OBJECT PhysicalDeviceObject,
     SIZE_T ApertureSegmentSize)
@@ -735,7 +736,7 @@ static SIZE_T AgxwComputeUmaDedicatedVramSize(
     const UINT64 kDefaultBytes = UINT64_C(512) * 1024u * 1024u;
     const UINT64 kMinOverrideBytes = UINT64_C(64) * 1024u * 1024u;
     const UINT64 kMinAutoBytes = UINT64_C(512) * 1024u * 1024u;
-    const UINT64 kSixteenGiB = UINT64_C(16) * 1024u * 1024u * 1024u;
+    const UINT64 kTwentyFourGiB = UINT64_C(24) * 1024u * 1024u * 1024u;
     const UINT64 kMaxBytes = UINT64_C(32) * 1024u * 1024u * 1024u;
     ULONG overrideMb = 0u;
     UINT64 target = kDefaultBytes;
@@ -771,13 +772,20 @@ static SIZE_T AgxwComputeUmaDedicatedVramSize(
             }
             ExFreePool(ranges);
             if (totalBytes >= kMinAutoBytes * 4u) {
-                /* On >= 16 GiB Apple Silicon Macs (16/18/24/36/48/64/128 GB),
-                 * expose 50% of unified RAM (capped at 32 GiB and ApertureSegmentSize)
-                 * so modern AAA games and Vulkan/DX12 memory budgets see realistic
-                 * VRAM (8..32 GiB) without hitting legacy 4 GiB texture-budget walls. */
-                UINT64 fraction = (totalBytes >= kSixteenGiB)
-                                      ? (totalBytes / 2u)
-                                      : (totalBytes / 4u);
+                /* On >= 24 GiB Macs expose 50% of unified RAM; on <= 18 GiB
+                 * Macs expose 25% capped at 4 GiB (matching 0.1.978.2) because
+                 * 4K->16K UMA shadow slabs amplify locked GPU RAM up to ~2x
+                 * under memory pressure, so advertising > 4 GiB DedicatedVRAM
+                 * on 16-18 GiB Macs causes AAA games to exhaust OS/CPU RAM. */
+                UINT64 fraction;
+                if (totalBytes >= kTwentyFourGiB) {
+                    fraction = totalBytes / 2u;
+                } else {
+                    const UINT64 kSmallMacCap = UINT64_C(4096) * 1024u * 1024u;
+                    fraction = totalBytes / 4u;
+                    if (fraction > kSmallMacCap)
+                        fraction = kSmallMacCap;
+                }
                 target = fraction & ~(kAlign - 1u);
                 if (target < kMinAutoBytes)
                     target = kMinAutoBytes;
@@ -818,54 +826,16 @@ static VOID AgxwWriteHardwareInfoString(_In_ HANDLE Key,
 static VOID AgxwPublishHardwareInformation(_In_ const AGXW_ADAPTER *Adapter)
 {
     HANDLE key = NULL;
-    WCHAR profileNameBuf[48];
-    PCWSTR adapterString = L"Apple Silicon AGX GPU";
-    PCWSTR chipType = L"Apple Silicon AGX";
+    WCHAR adapterName[AGXW_ADAPTER_NAME_CCH];
     ULONGLONG reportedBytes = 0u;
     ULONG memorySize32 = 0u;
     UNICODE_STRING valueName;
-    uint32_t profileId;
 
     if (Adapter == NULL || Adapter->PhysicalDeviceObject == NULL ||
         KeGetCurrentIrql() != PASSIVE_LEVEL)
         return;
 
-    profileId = (Adapter->HardwareProfile != NULL)
-        ? Adapter->HardwareProfile->id
-        : AGXW_PROFILE_G14;
-    if (profileId != AGXW_PROFILE_G14 && Adapter->HardwareProfile != NULL) {
-        const char *ascii = agxw_profile_name(Adapter->HardwareProfile);
-        ULONG n = 0u;
-        while (n + 1u < RTL_NUMBER_OF(profileNameBuf) && ascii[n] != '\0') {
-            profileNameBuf[n] = (WCHAR)(unsigned char)ascii[n];
-            n++;
-        }
-        profileNameBuf[n] = L'\0';
-        adapterString = profileNameBuf;
-        chipType = profileNameBuf;
-    } else if (Adapter->Identity.chip_id == 0x6030u) {
-        adapterString = L"Apple M3 Pro G15S";
-        chipType = L"Apple M3 Pro G15S";
-    } else if (Adapter->Identity.chip_id == 0x6031u ||
-               Adapter->Identity.chip_id == 0x6034u ||
-               Adapter->Identity.gpu_generation == 15u) {
-        adapterString = L"Apple M3 Max G15C";
-        chipType = L"Apple M3 Max G15C";
-    } else if (Adapter->Identity.chip_id == 0x8142u ||
-               Adapter->Identity.gpu_generation == 17u) {
-        adapterString = L"Apple M5 G17G";
-        chipType = L"Apple M5 G17G";
-    } else if (Adapter->Identity.chip_id == 0x8103u) {
-        adapterString = L"Apple M1 G13G";
-        chipType = L"Apple M1 G13G";
-    } else if (Adapter->Identity.chip_id == 0x6000u ||
-               Adapter->Identity.gpu_generation == 13u) {
-        adapterString = L"Apple M1 Pro G13S";
-        chipType = L"Apple M1 Pro G13S";
-    } else {
-        adapterString = L"Apple M2 Pro G14S";
-        chipType = L"Apple M2 Pro G14S";
-    }
+    agxw_adapter_name(&Adapter->Identity, adapterName);
 
     if (AgxwG17LocalPoolReady(Adapter)) {
         reportedBytes = Adapter->BackingPoolPartition.vidmm_local_size;
@@ -888,9 +858,9 @@ static VOID AgxwPublishHardwareInformation(_In_ const AGXW_ADAPTER *Adapter)
         return;
 
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.AdapterString",
-                                adapterString);
+                                adapterName);
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.ChipType",
-                                chipType);
+                                adapterName);
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.DacType",
                                 L"Integrated RAMDAC");
     AgxwWriteHardwareInfoString(key, L"HardwareInformation.BiosString",
@@ -3209,9 +3179,11 @@ static BOOLEAN AgxwUnifiedKeepContext(const AGXW_ADAPTER *Adapter)
  *   gate holds DisplayVsyncRundown across DxgkCbNotifyInterrupt: the timer is
  *   deleted with wait and the rundown waited, as AgxwFinalizeDisplayFlip does.
  *   A Stop exit leaves that wait to Remove (Remove always precedes Unload).
- * Left running: the DCP owner's service thread (no DxgkCb; the image and the
- * PDO are pinned at the arm's consumption) and a queued G17 journal work item
- * (registry only). PASSIVE. Idempotent. */
+ * Left running: the DCP owner's service thread (the image and the PDO are
+ * pinned at the arm's consumption) and a queued G17 journal work item (registry
+ * only). While its interrupt has not been seen, that thread synchronizes
+ * through DxgkCbSynchronizeExecution; on a Remove exit AgxwCloseDxgkBoundary
+ * ends that. PASSIVE. Idempotent. */
 static VOID AgxwUnifiedKeepAndCancelCallbacks(PAGXW_ADAPTER Adapter, BOOLEAN WaitVsyncWorker)
 {
     PEX_TIMER vsyncTimer;
@@ -3270,7 +3242,20 @@ static VOID AgxwUnifiedKeepAndCancelCallbacks(PAGXW_ADAPTER Adapter, BOOLEAN Wai
         AgxwCompletionStopThread(Adapter, FALSE);
         AgxwDisplayStopThread(Adapter, FALSE);
         AgxwG17StopPrimaryPoolHelpers(Adapter);
+        /* Last: this context outlives dxgkrnl's device handle. */
+        AgxwCloseDxgkBoundary(Adapter);
     }
+}
+
+/* The PDO of the adapter that runs, for AgxwPnpDispatch. */
+static PDEVICE_OBJECT volatile AgxwRunningPdo;
+
+static VOID AgxwForgetRunningPdo(PAGXW_ADAPTER Adapter)
+{
+    if (Adapter != NULL)
+        (VOID)InterlockedCompareExchangePointer(
+            (PVOID volatile *)&AgxwRunningPdo, NULL,
+            Adapter->PhysicalDeviceObject);
 }
 
 _Use_decl_annotations_
@@ -3279,6 +3264,7 @@ static NTSTATUS AgxwStopDevice(const PVOID MiniportDeviceContext)
     PAGXW_ADAPTER adapter = (PAGXW_ADAPTER)MiniportDeviceContext;
     NTSTATUS status;
 
+    AgxwForgetRunningPdo(adapter);
     AgxwTopoBlankCancel(adapter, TRUE);
     /* M1 (ruling 4): a kept context is stopped by software only. */
     if (adapter != NULL && AgxwUnifiedKeepContext(adapter)) {
@@ -3389,6 +3375,7 @@ static NTSTATUS AgxwRemoveDevice(const PVOID MiniportDeviceContext)
      * failing status from Remove on this path (what dxgkrnl does with one is
      * not established). A preflight refusal never sets the flag and is
      * removed as before. */
+    AgxwForgetRunningPdo(adapter);
     if (AgxwUnifiedKeepContext(adapter)) {
         AgxwUnifiedKeepAndCancelCallbacks(adapter, TRUE);
         return STATUS_SUCCESS;
@@ -5058,7 +5045,11 @@ static NTSTATUS AgxwSetPowerState(const PVOID MiniportDeviceContext,
                 }
             } else {
                 if (AgxwUsesAgx3Backend(adapter)) {
-                    (VOID)AgxwG17RenderSuspend(adapter, FALSE);
+                    /* A hard shutdown has no D0 return. Stop the unified
+                     * firmware and drain the mailbox IRQs before the power
+                     * domains go away, as on fast startup. Keep the final
+                     * fail-stop below even if the bounded drain times out. */
+                    (VOID)AgxwG17RenderSuspend(adapter, TRUE);
                     AgxwG17RenderStopThermal(adapter);
                 }
                 if (!AgxwQuiesceGpuDmaFailStop(adapter, FALSE)) {
@@ -6081,8 +6072,12 @@ static NTSTATUS AgxwStopDeviceAndReleasePostDisplayOwnership(
         return STATUS_NOT_SUPPORTED;
     /* A retained session is not a display release. Never return SUCCESS with
      * unfilled DisplayInfo or route this firmware through G14 rollback. */
-    if (AgxwIsUnifiedOwner(adapter) && adapter->G17Session != NULL)
-        return AgxwStopUnified(adapter, TRUE, TargetId, DisplayInfo);
+    if (AgxwIsUnifiedOwner(adapter) && adapter->G17Session != NULL) {
+        status = AgxwStopUnified(adapter, TRUE, TargetId, DisplayInfo);
+        if (NT_SUCCESS(status))
+            AgxwForgetRunningPdo(adapter);
+        return status;
+    }
     if (AgxwUsesAgx3Backend(adapter))
         return STATUS_NOT_SUPPORTED;
     status = AgxwCloseAndDrainSubmissions(adapter);
@@ -6097,6 +6092,7 @@ static NTSTATUS AgxwStopDeviceAndReleasePostDisplayOwnership(
     status = AppleDisplayLibraryStopDeviceAndReleasePostDisplayOwnership(
         &adapter->Display, TargetId, DisplayInfo);
     if (NT_SUCCESS(status)) {
+        AgxwForgetRunningPdo(adapter);
         /* Take the FIFO back before we stop forwarding, or nothing drains
          * it and a level-triggered line has no consumer at all. */
         AppleDisplayLibraryArmIsrRing(&adapter->Display, FALSE);
@@ -6156,6 +6152,59 @@ static VOID AgxwDriverEntryBreadcrumb(
 }
 
 PDRIVER_OBJECT AgxwDriverObject = NULL;
+
+/* The firmware of a started adapter cannot be started a second time in this
+ * boot (AgxwClaimStartDeviceMarker). A new driver package therefore must not
+ * take the running device away: refusing the PnP manager's question keeps
+ * this driver running, and Windows reports that a restart is needed
+ * (FAILURE-MODES-live-install.md). */
+/* Declared in ntifs.h, which cannot be included beside ntddk.h. */
+NTKERNELAPI PDEVICE_OBJECT IoGetDeviceAttachmentBaseRef(
+    _In_ PDEVICE_OBJECT DeviceObject);
+
+static PDRIVER_DISPATCH AgxwDxgkPnpDispatch;
+
+static NTSTATUS AgxwStartDeviceDdi(const PVOID MiniportDeviceContext,
+                                   DXGK_START_INFO *DxgkStartInfo,
+                                   DXGKRNL_INTERFACE *DxgkInterface,
+                                   PULONG NumberOfVideoPresentSources,
+                                   PULONG NumberOfChildren)
+{
+    NTSTATUS status = AgxwStartDevice(MiniportDeviceContext, DxgkStartInfo,
+                                      DxgkInterface,
+                                      NumberOfVideoPresentSources,
+                                      NumberOfChildren);
+
+    if (NT_SUCCESS(status))
+        (VOID)InterlockedExchangePointer(
+            (PVOID volatile *)&AgxwRunningPdo,
+            ((PAGXW_ADAPTER)MiniportDeviceContext)->PhysicalDeviceObject);
+    return status;
+}
+
+_Function_class_(DRIVER_DISPATCH)
+static NTSTATUS AgxwPnpDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    const UCHAR minor = IoGetCurrentIrpStackLocation(Irp)->MinorFunction;
+    PDEVICE_OBJECT base;
+    PVOID running;
+
+    if (minor != IRP_MN_QUERY_REMOVE_DEVICE && minor != IRP_MN_QUERY_STOP_DEVICE)
+        return AgxwDxgkPnpDispatch(DeviceObject, Irp);
+    running = InterlockedCompareExchangePointer(
+        (PVOID volatile *)&AgxwRunningPdo, NULL, NULL);
+    if (running == NULL)
+        return AgxwDxgkPnpDispatch(DeviceObject, Irp);
+    /* The monitor's device object belongs to this driver object too: only the
+     * stack on our own PDO is refused. */
+    base = IoGetDeviceAttachmentBaseRef(DeviceObject);
+    ObDereferenceObject(base);
+    if (base != running)
+        return AgxwDxgkPnpDispatch(DeviceObject, Irp);
+    Irp->IoStatus.Status = STATUS_DEVICE_BUSY;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_DEVICE_BUSY;
+}
 
 _Use_decl_annotations_
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
@@ -6258,7 +6307,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 
     /* --- lifecycle and PnP --- */
     init.DxgkDdiAddDevice = AgxwAddDevice;
-    init.DxgkDdiStartDevice = AgxwStartDevice;
+    init.DxgkDdiStartDevice = AgxwStartDeviceDdi;
     init.DxgkDdiStopDevice = AgxwStopDevice;
     init.DxgkDdiRemoveDevice = AgxwRemoveDevice;
     init.DxgkDdiUnload = AgxwUnload;
@@ -6432,6 +6481,10 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
             DxgkInitialize(DriverObject, RegistryPath, &init);
 
         AgxwDriverEntryBreadcrumb(RegistryPath, 4u, dxgkStatus);
+        if (NT_SUCCESS(dxgkStatus)) {
+            AgxwDxgkPnpDispatch = DriverObject->MajorFunction[IRP_MJ_PNP];
+            DriverObject->MajorFunction[IRP_MJ_PNP] = AgxwPnpDispatch;
+        }
         return dxgkStatus;
     }
 }
