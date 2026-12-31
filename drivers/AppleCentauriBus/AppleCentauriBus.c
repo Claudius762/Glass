@@ -928,6 +928,8 @@ NTSTATUS BusRelease(WDFDEVICE Device,WDFCMRESLIST Resources) {
  * against the crash-recovery budget (S5). */
 static BOOLEAN BusHardwarePowerLost(BUS_CONTEXT *b) {
     uint32_t vidDid=0u,cmd=0u,stage=0u;
+    /* In reset or without a link nothing behind the port may be read (S3). */
+    if(b->Pcie.clamped || !b->Pcie.link_up)return TRUE;
     if(ReadPcie(b,CEN_ECAM,0,0,4,&vidDid)!=0 || (vidDid&0xffffu)!=0x106bu)return TRUE;
     if(ReadPcie(b,CEN_ECAM,0,4,2,&cmd)!=0 || (cmd&0x6u)!=0x6u)return TRUE;
     if(ReadCore(b,CEN_BAR,0,0x8000,&stage)!=0 || stage==0u || stage==0xffffffffu)return TRUE;
@@ -978,8 +980,9 @@ NTSTATUS BusD0Exit(WDFDEVICE Device,WDF_POWER_DEVICE_STATE Target) {
             WdfWaitLockRelease(b->Lock);
             /* S9: a failed clamp still reloads on D0; release retries the drain. */
             b->Suspended=TRUE;b->WarmSuspended=FALSE;BusMark(b,0x12,status);
-        } else if(b->Provider.Core.phase==CEN_READY) {
-            /* Warm S0ix / Modern Standby: keep N1 alive; BusD0Entry probes liveness. */
+        } else {
+            /* Warm S0ix / Modern Standby: keep N1 alive; BusD0Entry probes liveness.
+             * With one radio stopped the core is failed, but the other one runs (S10). */
             b->WarmSuspended=TRUE;BusMark(b,0x16,STATUS_SUCCESS);
         }
     }

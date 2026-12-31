@@ -13,13 +13,15 @@ BUS = "drivers/AppleCentauriBus/AppleCentauriBus.c"
 
 
 def extract(source):
-    """The three whole definitions, never rewritten."""
+    """The four whole definitions, never rewritten."""
+    start = source.index("static BOOLEAN BusHardwarePowerLost(BUS_CONTEXT *b) {")
+    look = source[start:source.index("\n}\n", start) + 3]
     start = source.index("static VOID BusResumeRestart(WDFWORKITEM Item) {")
     end = source.index("\nNTSTATUS BusAdd(", start)
     text = source[start:end]
     if text.count("\nNTSTATUS Bus") != 2 or not text.endswith("}"):
         raise ValueError("production D3/D0 boundary changed; inspect extraction")
-    return text + "\n"
+    return look + text + "\n"
 
 
 def main():

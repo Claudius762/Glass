@@ -80,8 +80,8 @@ back exactly as it was written to the image.
   it. The bus D3 must clamp the whole N1 (PERST plus root port) the way
   release does, after the radios have quieted their functions. A radio that
   stops on its own leaves the core failed (quarantined); the Control firmware
-  runs on, so the clamp must not depend on a healthy core. Seen on J815: a D3
-  with the core in that state had no clamp and no reload after it.
+  runs on, so the clamp must not depend on a healthy core. Seen on J815, before
+  a hibernation or a shutdown: a D3 with the core in that state had no clamp.
   `tests/e2e/centauri-bus-sleep.py` runs the D3 and D0 callbacks.
 - S5. The restart is spent against the crash-recovery budget (three per
   hour); a user who hibernates three times in an hour keeps Wi-Fi off. The
@@ -94,12 +94,19 @@ back exactly as it was written to the image.
   sent from D0. Aura serves N1 calls on the boot CPU only, and old images
   answer INVALID. The relink belongs to prepare (`Relink`, probed and
   pinned), which the restart runs.
-- S8. Resume after the first start failed (phase never reached READY): there
-  is nothing to reload; D0 keeps reporting not-ready as before, without a
-  restart loop.
+- S8. Resume after the first start failed: there is nothing to reload. The
+  start fails in prepare then, and WDF releases such a device without ever
+  calling D0 or D3. A D0 without a D3 before it still reports not-ready if the
+  core is not ready, without a restart loop.
 - S9. The clamp in D3 fails (PERST readback): the bus records it and still
   requests the restart on D0; release then retries the drain and keeps the
   pages pinned if it fails again (the existing rule above).
+- S10. One radio is stopped (Bluetooth disabled in Device Manager), the other
+  one runs, and the system goes through a warm D3. The core is failed since
+  that stop, but the chip is up. A D0 that reports not-ready takes the running
+  radio away until the next start of Windows. D3 therefore leaves the chip up
+  as for a healthy core, and D0 looks at the chip: alive means go on, anything
+  else means one reload.
 
 ## Restart budget (failure model written before the change)
 
