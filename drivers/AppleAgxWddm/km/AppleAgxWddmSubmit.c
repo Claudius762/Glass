@@ -1,10 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 #include "AppleAgxWddmSubmitInternal.h"
 
-static NTSTATUS AgxwSubmitCommandVirtualInner(
-    CONST HANDLE hAdapter,
-    CONST DXGKARG_SUBMITCOMMANDVIRTUAL *pSubmitCommand,
-    BOOLEAN NonBlockingShadowGate);
+static NTSTATUS AgxwSubmitRun(
+    PAGXW_ADAPTER Adapter,
+    CONST DXGKARG_SUBMITCOMMANDVIRTUAL *Submit,
+    BOOLEAN OnWorker);
 static NTSTATUS AgxwSubmitCommandVirtualAdmitted(
     _Inout_ PAGXW_ADAPTER Adapter,
     _In_ const DXGKARG_SUBMITCOMMANDVIRTUAL *Submit,
@@ -1476,15 +1476,14 @@ ULONG AgxwSubmitPreemptHeldPump(PAGXW_ADAPTER Adapter)
     } else {
         status = AgxwSubmitCommandVirtualAdmitted(
             Adapter, &record->Submit, transaction_epoch, TRUE);
-        if (status == STATUS_RETRY) {
-            /* The completion worker thread cannot sleep on the shadow gate
-             * because only this thread drains the completion that releases it.
-             * Requeue at the head and resume once the gate frees. */
+        if (status == STATUS_RETRY || status == STATUS_WORKING_SET_QUOTA) {
+            /* Only this worker can retire the backing or shadow gate.
+             * Keep admission closed and replay the head after completion. */
             AgxwSubmitPreemptHeldRequeueHead(Adapter, record);
             record = NULL;
             AgxwSubmitPreemptAdmissionReleaseNoWake(Adapter);
             AgxwSubmitDrainGateRelease(Adapter);
-            if (InterlockedCompareExchange(
+            if (status == STATUS_RETRY && InterlockedCompareExchange(
                     &Adapter->AllocationShadowSubmissionOwned, 0, 0) == 0)
                 (void)AgxwCompletionKickSchedulerWorker(Adapter);
             return 0u;
@@ -1555,7 +1554,7 @@ static VOID AgxwSubmitFenceDependencyReleaseActive(
 
 static BOOLEAN AgxwSubmitFenceDependencyEnqueue(
     PAGXW_ADAPTER Adapter, PAGXW_FENCE_DEPENDENCY_SUBMIT Record,
-    BOOLEAN AtContextHead, BOOLEAN ReleaseActive)
+    BOOLEAN AtContextHead, BOOLEAN ReleaseActive, BOOLEAN Wake)
 {
     PAGXW_CONTEXT context;
     KIRQL old_irql;
@@ -1591,7 +1590,7 @@ static BOOLEAN AgxwSubmitFenceDependencyEnqueue(
         queued = TRUE;
     }
     KeReleaseSpinLock(&Adapter->FenceDependencyLock, old_irql);
-    if (queued)
+    if (queued && Wake)
         (void)AgxwCompletionKickFenceDependencies(Adapter);
     return queued;
 }
@@ -1710,15 +1709,13 @@ ULONG AgxwSubmitFenceDependencyPump(PAGXW_ADAPTER Adapter)
         }
 
         if (gate == AGXW_SUBMIT_FENCE_READY) {
-            NTSTATUS status = AgxwSubmitCommandVirtualInner(
-                Adapter, &record->Submit, TRUE);
+            NTSTATUS status = AgxwSubmitRun(Adapter, &record->Submit, TRUE);
 
-            if (status == STATUS_RETRY) {
-                /* Do not deadlock the completion worker waiting on the shadow
-                 * gate; put the record back at the head and return so the
-                 * worker can drain the completion that releases the gate. */
+            if (status == STATUS_RETRY || status == STATUS_WORKING_SET_QUOTA) {
+                /* Do not kick ourselves for heap pressure. The worker pumps
+                 * dependencies after draining completions on its next pass. */
                 if (!AgxwSubmitFenceDependencyEnqueue(
-                        Adapter, record, TRUE, TRUE)) {
+                        Adapter, record, TRUE, TRUE, status == STATUS_RETRY)) {
                     AgxwSubmitFenceDependencyFaultAccepted(
                         Adapter, record->Submit.SubmissionFenceId);
                     AgxwSubmitFenceDependencyReleaseActive(
@@ -1726,6 +1723,8 @@ ULONG AgxwSubmitFenceDependencyPump(PAGXW_ADAPTER Adapter)
                     AgxwSubmitFenceDependencyFree(record);
                 }
                 AgxwSubmitPreemptAdmissionRelease(Adapter);
+                if (status == STATUS_WORKING_SET_QUOTA)
+                    continue;
                 if (InterlockedCompareExchange(
                         &Adapter->AllocationShadowSubmissionOwned, 0, 0) == 0)
                     (void)AgxwCompletionKickSchedulerWorker(Adapter);
@@ -1823,7 +1822,7 @@ BOOLEAN AgxwSubmitFenceDependencyAbort(PAGXW_ADAPTER Adapter)
                 /* Preserve ownership and ordering if dxgkrnl's terminal FIFO
                  * cannot accept the fault yet; the caller can retry stop. */
                 (void)AgxwSubmitFenceDependencyEnqueue(
-                    Adapter, record, TRUE, FALSE);
+                    Adapter, record, TRUE, FALSE, TRUE);
                 return FALSE;
             }
         }
@@ -2021,11 +2020,11 @@ static NTSTATUS AgxwSubmitAdapterAdmitsLocked(PAGXW_ADAPTER adapter)
  * The real DDI body.  Reached only through AgxwSubmitCommandVirtual below,
  * which holds the drain gate for its entire duration.
  */
-_Use_decl_annotations_
 static NTSTATUS AgxwSubmitCommandVirtualInner(
     CONST HANDLE hAdapter,
     CONST DXGKARG_SUBMITCOMMANDVIRTUAL *pSubmitCommand,
-    BOOLEAN NonBlockingShadowGate)
+    BOOLEAN NonBlockingShadowGate, BOOLEAN AllowTrim,
+    AGXW_VM_HEAP_RELIEF *Relief)
 {
     PAGXW_ADAPTER adapter = (PAGXW_ADAPTER)hAdapter;
     BOOLEAN scratch_owned = FALSE;
@@ -2073,6 +2072,7 @@ static NTSTATUS AgxwSubmitCommandVirtualInner(
     BOOLEAN scenes_transferred = FALSE;
     BOOLEAN fallback_gate_acquired = FALSE;
     BOOLEAN fallback_gate_fault = FALSE;
+    BOOLEAN heap_full = FALSE;
     BOOLEAN need_init_buffer = FALSE;
     BOOLEAN tvb_needs_init = FALSE;
     BOOLEAN perf_measure = FALSE;
@@ -2559,8 +2559,10 @@ static NTSTATUS AgxwSubmitCommandVirtualInner(
         status = AgxwQueueEnsureTvbForRenderLocked(
             adapter, view.ContextId, view.QueueGeneration,
             required_tvb_blocks, &tvb_needs_init);
-        if (!NT_SUCCESS(status))
+        if (!NT_SUCCESS(status)) {
+            heap_full = status == STATUS_WORKING_SET_QUOTA;
             goto unlock;
+        }
         if (tvb_needs_init)
             actual_init_mask |= UINT64_C(1) << first_render;
         for (index = 0u;
@@ -2612,8 +2614,10 @@ static NTSTATUS AgxwSubmitCommandVirtualInner(
     status = AgxwQueueSubmitBackingPrepareLocked(
         adapter, device, &view, memory, transaction, scene_slot,
         scene_mask, rebind_mask, &backing);
-    if (!NT_SUCCESS(status))
+    if (!NT_SUCCESS(status)) {
+        heap_full = status == STATUS_WORKING_SET_QUOTA;
         goto unlock;
+    }
     backing_prepared = TRUE;
     scenes_transferred = TRUE;
     scene_mask = 0u;
@@ -3191,15 +3195,19 @@ unlock:
                 adapter, transaction, FALSE);
             if (NT_SUCCESS(cleanup))
                 queue_armed = FALSE;
-            else
+            else {
+                heap_full = FALSE;
                 AgxwSubmitNotePoison(adapter, 19);
+            }
         }
         if (!scenes_transferred &&
             (scene_mask != 0u || rebind_mask != 0u)) {
             cleanup = AgxwSubmitScenesRollbackLocked(
                 adapter, &view, scene_slot, &scene_mask, &rebind_mask);
-            if (!NT_SUCCESS(cleanup))
+            if (!NT_SUCCESS(cleanup)) {
+                heap_full = FALSE;
                 AgxwSubmitNotePoison(adapter, 20);
+            }
         }
         if (owner_registered && !owner_armed) {
             cleanup = AgxwCompletionOwnerAbortLocked(
@@ -3255,10 +3263,15 @@ unlock:
         if (AgxwCompletionPublicationRelease(adapter) < 0) {
             (void)InterlockedExchange(
                 &adapter->SubmissionPublicationInFlight, 0);
+            heap_full = FALSE;
             AgxwSubmitNotePoison(adapter, 22);
         }
         publication_in_flight = FALSE;
     }
+    /* Only the two pre-publication VM reservations above can request
+     * relief. Never retry pool failures, bad input or a failed rollback. */
+    if (heap_full && NT_SUCCESS(AgxwSubmitAdapterAdmitsLocked(adapter)))
+        *Relief = AgxwQueueVmHeapReliefLocked(adapter, view.VmId, AllowTrim);
     if (perf_lock_held) {
         perf_lock_hold_end = KeQueryPerformanceCounter(NULL);
         perf_lock_held = FALSE;
@@ -3362,6 +3375,8 @@ out:
             0u, 100, STATUS_SUCCESS);
         return STATUS_SUCCESS;
     }
+    if (*Relief != AgxwVmHeapNoRelief)
+        return STATUS_WORKING_SET_QUOTA;
     if (NonBlockingShadowGate && status == STATUS_RETRY &&
         !visibility_irreversible) {
         if (adapter != NULL && AgxwDiagnosticsCountersEnabled(adapter)) {
@@ -3376,6 +3391,49 @@ out:
         adapter, pSubmitCommand, diag_vm_id, diag_owner_pid,
         diag_plan_failure_va, diag_stage, status);
     return STATUS_INVALID_PARAMETER;
+}
+
+/* Keep the current admission and context order across a retry, but release
+ * DeviceLock and all provisional resources before waiting. A later fence
+ * must not report this packet complete while it is still waiting for space. */
+static NTSTATUS AgxwSubmitRun(
+    PAGXW_ADAPTER Adapter,
+    CONST DXGKARG_SUBMITCOMMANDVIRTUAL *Submit,
+    BOOLEAN OnWorker)
+{
+    ULONGLONG deadline = 0;
+    BOOLEAN allow_trim = TRUE;
+
+    for (;;) {
+        AGXW_VM_HEAP_RELIEF relief = AgxwVmHeapNoRelief;
+        NTSTATUS status = AgxwSubmitCommandVirtualInner(
+            Adapter, Submit, OnWorker, allow_trim, &relief);
+        ULONGLONG now;
+        LARGE_INTEGER delay;
+
+        if (relief == AgxwVmHeapNoRelief)
+            return status;
+        if (relief == AgxwVmHeapTrimmed) {
+            /* An oversized packet must not recreate and trim forever. */
+            allow_trim = FALSE;
+            continue;
+        }
+        if (OnWorker)
+            return STATUS_WORKING_SET_QUOTA;
+        now = KeQueryInterruptTime();
+        if (deadline == 0)
+            deadline = now + AGXW_SUBMIT_HEAP_WAIT_BUDGET_100NS;
+        if (now >= deadline)
+            return STATUS_INVALID_PARAMETER;
+        /* Short timeout also covers a concurrent waiter clearing the
+         * adapter-wide notification for a different process. */
+        delay.QuadPart = -(LONGLONG)min(deadline - now, 10ull * 10000ull);
+        (void)KeWaitForSingleObject(&Adapter->PriorEventRetirementEvent,
+                                    Executive, KernelMode, FALSE, &delay);
+        if (InterlockedCompareExchange(&Adapter->SubmitStopping, 0, 0) != 0 ||
+            !AgxwTdrSubmitAdmissionOpen(Adapter))
+            return STATUS_INVALID_PARAMETER;
+    }
 }
 
 /*
@@ -3425,7 +3483,7 @@ static NTSTATUS AgxwSubmitCommandVirtualAdmitted(
                     context, pSubmitCommand, AdmissionEpoch);
 
             if (record != NULL && AgxwSubmitFenceDependencyEnqueue(
-                    adapter, record, FALSE, FALSE)) {
+                    adapter, record, FALSE, FALSE, TRUE)) {
                 status = STATUS_SUCCESS;
             } else {
                 AgxwSubmitFenceDependencyFree(record);
@@ -3437,10 +3495,9 @@ static NTSTATUS AgxwSubmitCommandVirtualAdmitted(
         switch (AgxwSubmitFenceDependencyEvaluate(
                     adapter, pSubmitCommand)) {
         case AGXW_SUBMIT_FENCE_READY:
-            status = AgxwSubmitCommandVirtualInner(
-                adapter, pSubmitCommand, NonBlockingShadowGate);
+            status = AgxwSubmitRun(adapter, pSubmitCommand, NonBlockingShadowGate);
             AgxwSubmitFenceDependencyReleaseActive(adapter, context);
-            if (status != STATUS_RETRY)
+            if (status != STATUS_RETRY && status != STATUS_WORKING_SET_QUOTA)
                 (void)AgxwCompletionKickFenceDependencies(adapter);
             break;
         case AGXW_SUBMIT_FENCE_PENDING:
@@ -3450,7 +3507,7 @@ static NTSTATUS AgxwSubmitCommandVirtualAdmitted(
                     context, pSubmitCommand, AdmissionEpoch);
 
             if (record != NULL && AgxwSubmitFenceDependencyEnqueue(
-                    adapter, record, TRUE, TRUE)) {
+                    adapter, record, TRUE, TRUE, TRUE)) {
                 status = STATUS_SUCCESS;
             } else {
                 AgxwSubmitFenceDependencyFree(record);
@@ -3467,8 +3524,7 @@ static NTSTATUS AgxwSubmitCommandVirtualAdmitted(
             break;
         }
     } else {
-        status = AgxwSubmitCommandVirtualInner(
-            adapter, pSubmitCommand, NonBlockingShadowGate);
+        status = AgxwSubmitRun(adapter, pSubmitCommand, NonBlockingShadowGate);
     }
     return status;
 }

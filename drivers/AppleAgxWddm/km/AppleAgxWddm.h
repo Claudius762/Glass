@@ -7357,6 +7357,15 @@ NTSTATUS AgxwQueueTpcCompleteLocked(
     uint32_t ContextId,
     uint32_t QueueGeneration,
     uint64_t SubmissionToken);
+typedef enum _AGXW_VM_HEAP_RELIEF {
+    AgxwVmHeapNoRelief,
+    AgxwVmHeapWaitForRetirement,
+    AgxwVmHeapTrimmed
+} AGXW_VM_HEAP_RELIEF;
+
+AGXW_VM_HEAP_RELIEF AgxwQueueVmHeapReliefLocked(
+    _Inout_ PAGXW_ADAPTER Adapter, uint32_t VmId, BOOLEAN AllowTrim);
+
 /* DeviceLock-held, PASSIVE_LEVEL submission backing transaction. The opaque
  * object owns global + per-VM heap reservations and their CPU aliases until
  * abort or completion retirement. */
