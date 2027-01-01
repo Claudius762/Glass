@@ -1400,8 +1400,7 @@ static NTSTATUS AppleIspT8142ConfigureCapture(_Inout_ PNTASI_ISP_DEVICE Device,
     if (!NT_SUCCESS(st))
         return st;
 
-    st = AppleIspT8142SendPictureSettings(Device, AppleIspAneMlvnrUsable(Device) &&
-                                                      !Device->DeskView);
+    st = AppleIspT8142SendPictureSettings(Device, useMlvnr);
     if (!NT_SUCCESS(st))
         return st;
 
