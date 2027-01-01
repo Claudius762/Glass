@@ -417,7 +417,7 @@ class InfParserAndRoleTests(unittest.TestCase):
                 ],
                 False,
             ),
-            "AppleIsp/AppleIsp.inx": ("AppleIsp.cat", ["AppleIsp.sys"], False),
+            "AppleIsp/AppleIsp.inx": ("AppleIsp.cat", ["AppleIsp.sys", "AuroraCameraMft.dll"], False),
             "AppleAne/AppleAne.inx": ("AppleAne.cat", ["AppleAne.sys"], False),
             "AicHal/HalExtAppleInterruptController.inf": (
                 "HalExtAppleInterruptController.cat",
