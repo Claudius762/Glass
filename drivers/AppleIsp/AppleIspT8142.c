@@ -1612,7 +1612,7 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
         AppleIspAneFirmwareFailed(Device);
 
     if (Device->Telemetry.Phase >= (ULONG)NtasiIspPhaseCommandChannelLive &&
-        Device->Telemetry.CommandTimeouts == 0u &&
+        Device->Telemetry.CommandTimeouts == 0u && !s->FwDead &&
         Device->CommandBlock && s->Gpio && s->PmgrSubUp) {
         /* Guard #1: unset ISP's ANE endpoint while firmware is still alive. */
         AppleIspAneUnset(Device);
@@ -1673,6 +1673,16 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     AppleIspDirectSubDomainsDown(Device, "T8142", s->Pmgr, g_T8142SubDomains,
                                  RTL_NUMBER_OF(g_T8142SubDomains));
 
+    /*
+     * Clear CommandBlock/CommandIova under CommandLock before destroying any
+     * surfaces; PmgrSubUp is already FALSE under CommandLock so the service
+     * thread cannot touch IPC rings or SharedSurface[].
+     */
+    (VOID)KeWaitForSingleObject(&Device->CommandLock, Executive, KernelMode, FALSE, NULL);
+    Device->CommandBlock = NULL;
+    Device->CommandIova = 0;
+    (VOID)KeReleaseMutex(&Device->CommandLock, FALSE);
+
     /* Release stream, shared, and boot surfaces while DART/isp_sys still valid */
     AppleIspDirectStreamRelease(Device);
     for (ULONG i = 0; i < Device->SharedSurfaceCount; ++i) {
@@ -1684,8 +1694,6 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     AppleIspDirectFreeChunkList(&s->ExtraChunks);
     AppleIspDirectSurfaceDestroy(Device, &Device->DataSurface);
     AppleIspDirectSurfaceDestroy(Device, &Device->IpcSurface);
-    Device->CommandBlock = NULL;
-    Device->CommandIova = 0;
 
     T8142DartDeactivateAndFree(s);
 

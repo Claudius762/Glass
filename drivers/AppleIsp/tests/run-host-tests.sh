@@ -56,6 +56,10 @@ run_suite StreamCore "$root/AppleIspStreamCore.c" "$root/AppleIspIpcCore.c"
 
 sh "$root/tests/power_teardown.sh" "$out"
 
+# The frame loop, the pin states and the restart of a firmware that died.
+mkdir "$out/stream-loss"
+sh "$root/tests/stream-loss/run.sh" "$out/stream-loss"
+
 # --- live-ADT topology contract -------------------------------------------
 # Parses the pinned J414s ADT capture (sha256 93d96b4a...) with m1n1's ADT
 # module.  No hardware is touched: nothing opens /dev/cu.usbmodem*, no proxy

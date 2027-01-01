@@ -25,8 +25,9 @@
  * buffer return can never be halfway through the same ring at once.
  *
  * Slot bookkeeping is separate and finer grained: StateLock, a spin lock, is
- * the only thing the Process handler needs, so a frame copy never blocks the
- * firmware and a firmware return never blocks a frame copy.
+ * the only thing the Process handler waits for, so a frame copy never blocks the
+ * firmware and a firmware return never blocks a frame copy.  The surfaces
+ * themselves belong to the holder of RestartLock, which Process only tries.
  *
  * ==========================================================================
  * WHY THE FRAME IS COPIED
@@ -703,10 +704,13 @@ static VOID AppleIspServiceRoutine(_In_ PVOID Context)
             if (device->IsT8152)
                 (VOID)AppleIspT8152StreamSubmit(device, FALSE);
             else if (device->Backend != NULL)
-                (VOID)AppleIspDirectStreamSubmit(device, FALSE);
+                AppleIspDirectStreamRefill(device);
             else
                 (VOID)AppleIspStreamSubmit(device);
         }
+
+        if (device->Backend != NULL)
+            AppleIspDirectWatchStream(device);
     }
 
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -1002,18 +1006,34 @@ NTSTATUS AppleIspPinProcess(_In_ PKSPIN Pin)
     PKSDEVICE ksDevice = KsPinGetDevice(Pin);
     PNTASI_ISP_DEVICE device;
     NTASI_ISP_DELIVERY delivery;
+    LARGE_INTEGER now;
 
     if (ksDevice == NULL || ksDevice->Context == NULL)
         return STATUS_INVALID_DEVICE_REQUEST;
 
     device = (PNTASI_ISP_DEVICE)ksDevice->Context;
 
-    if (!device->SurfacesAllocated)
+    /*
+     * The processing mutex keeps state changes away from the surfaces, but not
+     * the service thread when it restarts a stream whose firmware died: that
+     * holds RestartLock.  Do not wait for it, there are no pictures meanwhile,
+     * and the service thread calls again when there is one.
+     */
+    now.QuadPart = 0;
+    if (KeWaitForSingleObject(&device->RestartLock, Executive, KernelMode, FALSE,
+                              &now) != STATUS_SUCCESS)
         return STATUS_PENDING;
+
+    if (!device->SurfacesAllocated) {
+        (VOID)KeReleaseMutex(&device->RestartLock, FALSE);
+        return STATUS_PENDING;
+    }
 
     do {
         delivery = AppleIspDeliverOneFrame(Pin, device);
     } while (delivery == NtasiIspDelivered);
+
+    (VOID)KeReleaseMutex(&device->RestartLock, FALSE);
 
     /*
      * Count the client-starved case.  It is the difference between "the camera
