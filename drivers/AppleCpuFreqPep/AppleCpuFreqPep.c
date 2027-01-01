@@ -1782,10 +1782,10 @@ ThermalMonitorThread(PVOID Context)
                 }
                 if (sample.DieValidCount > 0u) {
                     haveValidDie = TRUE;
-                    InterlockedExchange(&gDieDeciC, sample.MaxDieDeciC);
+                    InterlockedExchange(&gDieDeciC, effDie);
                 }
                 if (sample.SkinValidCount > 0u) {
-                    InterlockedExchange(&gSkinDeciC, sample.MaxSkinDeciC);
+                    InterlockedExchange(&gSkinDeciC, effSkin);
                 } else if (!cfg->UseSkinTemp) {
                     InterlockedExchange(&gSkinDeciC, 0);
                 }

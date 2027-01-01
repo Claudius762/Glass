@@ -2116,14 +2116,30 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
 
         gpuIoctlFail = anyIoctlFail;
         dieIoctlFail = FALSE;
-        if (gpuIoctlFail || dieIoctlFail || (!gotGpu && !gotDie))
+        if (gpuIoctlFail || dieIoctlFail || St->SmcNoAnswer || (!gotGpu && !gotDie))
             AgxwG17rCloseSmcHandle(St);
     }
 
     if (gotGpu)
+    {
+        if (St->SmcNoAnswer)
+        {
+            LONG prevGpu = InterlockedCompareExchange(&St->GpuTempDeciC, 0, 0);
+            if (gpuDc < prevGpu)
+                gpuDc = prevGpu;
+        }
         (VOID)InterlockedExchange(&St->GpuTempDeciC, gpuDc);
+    }
     if (gotDie)
+    {
+        if (St->SmcNoAnswer)
+        {
+            LONG prevDie = InterlockedCompareExchange(&St->DieTempDeciC, 0, 0);
+            if (dieDc < prevDie)
+                dieDc = prevDie;
+        }
         (VOID)InterlockedExchange(&St->DieTempDeciC, dieDc);
+    }
     if (gotGpu || gotDie)
     {
         BOOLEAN activeFans = (InterlockedCompareExchange(&St->SmcMaxFanRpm, 0, 0) > 0) ||
