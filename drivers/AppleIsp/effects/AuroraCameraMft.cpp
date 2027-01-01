@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT */
 /*
  * The camera plug-in (Device MFT). Windows' camera service puts it between
- * the AppleIsp driver and every program, and it applies the noise filter and
- * Center Stage to NV12 pictures. Everything else passes through as it is.
+ * the AppleIsp driver and every program: for FaceTime it applies the noise
+ * filter and Center Stage to NV12 pictures; for Desk View it applies the
+ * ultra-wide lens dewarp and overhead homography (NV12 and RGB32) plus
+ * optional noise filtering and manual zoom.
  *
  * Pictures are changed in place, so the plug-in allocates none, and it starts
  * no threads: all work happens inside ProcessInput.
@@ -16,17 +18,24 @@
 
 #include "device-transform.h"
 #include "camera-effects.h"
+#include "desk-view.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <new>
 
-/* {F999BBEE-2FF7-4A10-B82A-5D106EC6523A} */
+/* {F999BBEE-2FF7-4A10-B82A-5D106EC6523A} -- Apple FaceTime Camera */
 static const CLSID kPluginClsid = {
     0xf999bbee, 0x2ff7, 0x4a10, { 0xb8, 0x2a, 0x5d, 0x10, 0x6e, 0xc6, 0x52, 0x3a } };
+/* {4A7F2E18-9C63-4B5D-A81E-3C9B2F4D7E10} -- Apple Desk View Camera */
+static const CLSID kDeskViewClsid = {
+    0x4a7f2e18, 0x9c63, 0x4b5d, { 0xa8, 0x1e, 0x3c, 0x9b, 0x2f, 0x4d, 0x7e, 0x10 } };
 
 static const LONG kOne = 1 << 24; /* 1.0 in the digital window property */
 static const LONG kMinWindow = kOne / 3 + 1;
 static const DWORD kAnswerTimeoutMs = 25000; /* cold restart plus CH_START (15 s limit) */
 static const UINT32 kNoiseFilterMaxFps = 31;
+static const size_t kMaxRgb32Stride = 64u * 1024u * 1024u;
 
 static LONG g_objects;
 
@@ -147,6 +156,95 @@ private:
     bool m_locked2d = false, m_locked = false;
 };
 
+/* One 32-bit BGRA (MFVideoFormat_RGB32) media buffer, top-down or bottom-up. */
+class OpenRgb32Picture {
+public:
+    explicit OpenRgb32Picture(IMFSample *sample, UINT32 width, UINT32 height, LONG defaultStride)
+    {
+        BYTE *first = nullptr, *start = nullptr;
+        LONG pitch = 0;
+        DWORD size = 0, count = 0;
+
+        if (!width || !height || width > 4096u || height > 4096u ||
+            FAILED(sample->GetBufferCount(&count)) || count != 1 ||
+            FAILED(sample->GetBufferByIndex(0, &m_buffer)))
+            return;
+        const size_t rowBytes = (size_t)width * 4u;
+
+        if (SUCCEEDED(m_buffer->QueryInterface(IID_PPV_ARGS(&m_2d2))) &&
+            SUCCEEDED(m_2d2->Lock2DSize(MF2DBuffer_LockFlags_ReadWrite, &first, &pitch, &start, &size))) {
+            m_locked2d = true;
+            if (!first || !start)
+                return;
+        } else if (SUCCEEDED(m_buffer->Lock(&first, nullptr, &size))) {
+            m_locked = true;
+            if (!first)
+                return;
+            start = first;
+            pitch = defaultStride ? defaultStride : (LONG)rowBytes;
+            const LONGLONG absDefault = pitch >= 0 ? (LONGLONG)pitch : -(LONGLONG)pitch;
+
+            if (absDefault < (LONGLONG)rowBytes || (size_t)absDefault > kMaxRgb32Stride)
+                return;
+            const size_t span = (size_t)(height - 1u) * (size_t)absDefault;
+
+            if (span + rowBytes > size)
+                return;
+            if (pitch < 0)
+                first = start + span;
+        } else {
+            return;
+        }
+        const LONGLONG absPitchLl = pitch >= 0 ? (LONGLONG)pitch : -(LONGLONG)pitch;
+
+        if (absPitchLl < (LONGLONG)rowBytes || (size_t)absPitchLl > kMaxRgb32Stride)
+            return;
+        const size_t absPitch = (size_t)absPitchLl;
+        const size_t span = (size_t)(height - 1u) * absPitch;
+        const uintptr_t bufLo = (uintptr_t)start;
+        const uintptr_t bufHi = bufLo + size;
+        const uintptr_t r0 = (uintptr_t)first;
+        uintptr_t imgLo, imgHi;
+
+        if (bufHi < bufLo || span + rowBytes > size)
+            return;
+        if (pitch >= 0) {
+            if (r0 > UINTPTR_MAX - span - rowBytes)
+                return;
+            imgLo = r0;
+            imgHi = r0 + span + rowBytes;
+        } else {
+            if (r0 < span || r0 > UINTPTR_MAX - rowBytes)
+                return;
+            imgLo = r0 - span;
+            imgHi = r0 + rowBytes;
+        }
+        if (imgLo < bufLo || imgHi > bufHi || imgHi < imgLo)
+            return;
+        row0 = first;
+        stride = (ptrdiff_t)pitch;
+    }
+    ~OpenRgb32Picture()
+    {
+        if (m_locked2d)
+            m_2d2->Unlock2D();
+        if (m_locked)
+            m_buffer->Unlock();
+        Drop(m_2d2);
+        Drop(m_buffer);
+    }
+    OpenRgb32Picture(const OpenRgb32Picture &) = delete;
+    OpenRgb32Picture &operator=(const OpenRgb32Picture &) = delete;
+
+    BYTE *row0 = nullptr;
+    ptrdiff_t stride = 0;
+
+private:
+    IMFMediaBuffer *m_buffer = nullptr;
+    IMF2DBuffer2 *m_2d2 = nullptr;
+    bool m_locked2d = false, m_locked = false;
+};
+
 /*
  * The attributes of the stream. Windows also asks this object for the controls of
  * the stream; those go to the camera.
@@ -255,7 +353,7 @@ class CameraPlugin final : public IMFDeviceTransform, public IKsControl, public 
                            public IMFMediaEventGenerator, public IMFShutdown,
                            public IMFSampleAllocatorControl {
 public:
-    CameraPlugin() { InterlockedIncrement(&g_objects); }
+    explicit CameraPlugin(bool deskView = false) : m_deskView(deskView) { InterlockedIncrement(&g_objects); }
 
     HRESULT Construct() { return MFCreateEventQueue(&m_events); }
 
@@ -741,6 +839,7 @@ public:
             DropQueue();
             camera_effects_destroy(m_effects);
             m_effects = nullptr;
+            DestroyDeskRgb();
             ReleaseAll();
         }
         WakeAllConditionVariable(&m_answerCame);
@@ -769,8 +868,19 @@ private:
         DropQueue();
         ReleaseAll();
         camera_effects_destroy(m_effects);
+        DestroyDeskRgb();
         Drop(m_events);
         InterlockedDecrement(&g_objects);
+    }
+
+    void DestroyDeskRgb()
+    {
+        desk_view_destroy(m_deskRgb);
+        m_deskRgb = nullptr;
+        std::free(m_deskRgbBuf);
+        m_deskRgbBuf = nullptr;
+        std::free(m_deskRgbBuf2);
+        m_deskRgbBuf2 = nullptr;
     }
 
     void ReleaseAll()
@@ -967,24 +1077,35 @@ private:
     {
         GUID subtype = GUID_NULL;
         UINT32 width = 0, height = 0, rate = 0, per = 0, rawStride = 0;
+        const bool haveSub = SUCCEEDED(m_in.type->GetGUID(MF_MT_SUBTYPE, &subtype));
+        const bool haveSize = SUCCEEDED(MFGetAttributeSize(m_in.type, MF_MT_FRAME_SIZE, &width, &height));
 
-        m_nv12 = SUCCEEDED(m_in.type->GetGUID(MF_MT_SUBTYPE, &subtype)) && subtype == MFVideoFormat_NV12 &&
-                 SUCCEEDED(MFGetAttributeSize(m_in.type, MF_MT_FRAME_SIZE, &width, &height));
+        m_nv12 = haveSub && haveSize && subtype == MFVideoFormat_NV12;
+        m_rgb32 = haveSub && haveSize && subtype == MFVideoFormat_RGB32;
         if (FAILED(MFGetAttributeRatio(m_in.type, MF_MT_FRAME_RATE, &rate, &per)) || !per)
             rate = per = 1;
         /* The noise filter has no time left at 60 pictures a second. */
         m_slowEnough = rate / per <= kNoiseFilterMaxFps;
         m_defaultStride = width;
+        m_rgbDefaultStride = (width <= 4096u) ? (LONG)(width * 4u) : 0;
         if (SUCCEEDED(m_in.type->GetUINT32(MF_MT_DEFAULT_STRIDE, &rawStride))) {
             const LONG stride = (LONG)rawStride;
 
-            if (stride >= (LONG)width)
+            if (m_nv12 && stride >= (LONG)width)
                 m_defaultStride = (UINT32)stride;
+            if (m_rgb32 && width <= 4096u) {
+                const LONGLONG absStride = stride >= 0 ? (LONGLONG)stride : -(LONGLONG)stride;
+
+                if (absStride >= (LONGLONG)width * 4 && (size_t)absStride <= kMaxRgb32Stride)
+                    m_rgbDefaultStride = stride;
+            }
         }
         if (width != m_width || height != m_height || !m_nv12) {
             camera_effects_destroy(m_effects);
             m_effects = nullptr;
         }
+        if (width != m_width || height != m_height || !m_rgb32)
+            DestroyDeskRgb();
         m_width = width;
         m_height = height;
     }
@@ -996,16 +1117,63 @@ private:
         LONGLONG time = 0;
         Lock effects(m_effectsLock);
 
-        if (!m_nv12 || m_shutdown)
+        if (m_shutdown)
+            return;
+        if (m_deskView && m_rgb32) {
+            camera_window win;
+            {
+                Lock lock(m_lock);
+                win = m_window;
+            }
+            if (!m_deskRgb)
+                m_deskRgb = desk_view_create(m_width, m_height);
+            if (!m_deskRgb)
+                return;
+            const size_t rowBytes = (size_t)m_width * 4u;
+            const size_t frameBytes = rowBytes * (size_t)m_height;
+
+            if (!m_deskRgbBuf)
+                m_deskRgbBuf = static_cast<BYTE *>(std::malloc(frameBytes));
+            if (!m_deskRgbBuf)
+                return;
+            OpenRgb32Picture pic(sample, m_width, m_height, m_rgbDefaultStride);
+
+            if (!pic.row0)
+                return;
+            for (UINT32 r = 0; r < m_height; r++)
+                std::memcpy(m_deskRgbBuf + (size_t)r * rowBytes, pic.row0 + (ptrdiff_t)r * pic.stride, rowBytes);
+            if (win.size < 1.0f) {
+                if (!m_deskRgbBuf2)
+                    m_deskRgbBuf2 = static_cast<BYTE *>(std::malloc(frameBytes));
+                if (m_deskRgbBuf2) {
+                    desk_view_run_rgb32(m_deskRgb, m_deskRgbBuf, (ptrdiff_t)rowBytes,
+                                        m_deskRgbBuf2, (ptrdiff_t)rowBytes);
+                    desk_view_zoom_rgb32(m_deskRgb, m_deskRgbBuf2, (ptrdiff_t)rowBytes,
+                                         pic.row0, pic.stride, win.x, win.y, win.size);
+                    shown = win;
+                } else {
+                    desk_view_run_rgb32(m_deskRgb, m_deskRgbBuf, (ptrdiff_t)rowBytes,
+                                        pic.row0, pic.stride);
+                }
+            } else {
+                desk_view_run_rgb32(m_deskRgb, m_deskRgbBuf, (ptrdiff_t)rowBytes,
+                                    pic.row0, pic.stride);
+            }
+            Lock lock(m_lock);
+            m_shown = shown;
+            return;
+        }
+        if (!m_nv12)
             return;
         {
             Lock lock(m_lock);
 
             set.clean = m_noise != kDenoisingOff && m_slowEnough;
-            set.view = m_follow ? CAMERA_VIEW_FOLLOW : CAMERA_VIEW_FIXED;
+            set.desk_view = m_deskView;
+            set.view = (!m_deskView && m_follow) ? CAMERA_VIEW_FOLLOW : CAMERA_VIEW_FIXED;
             set.window = m_window;
         }
-        if (!set.clean && set.view != CAMERA_VIEW_FOLLOW && set.window.size >= 1.0f) {
+        if (!set.desk_view && !set.clean && set.view != CAMERA_VIEW_FOLLOW && set.window.size >= 1.0f) {
             if (m_effects)
                 camera_effects_reset(m_effects);
             Lock lock(m_lock);
@@ -1122,6 +1290,8 @@ private:
             if (m_out.state != DeviceStreamState_Run)
                 return HRESULT_FROM_WIN32(ERROR_BAD_COMMAND);
             if (p->header.Flags == kWindowAutoFaceFraming) {
+                if (m_deskView)
+                    return E_INVALIDARG;
                 m_follow = true;
                 return S_OK;
             }
@@ -1133,16 +1303,17 @@ private:
             m_window = { (float)w.OriginX / kOne, (float)w.OriginY / kOne, (float)w.WindowSize / kOne };
             return S_OK;
         }
-        const camera_window &now = m_follow ? m_shown : m_window;
+        const bool following = !m_deskView && m_follow;
+        const camera_window &now = following ? m_shown : m_window;
+        const ULONGLONG caps = m_deskView ? kWindowManual : (kWindowManual | kWindowAutoFaceFraming);
 
-        FillHeader(&p->header, sizeof(*p), m_follow ? kWindowAutoFaceFraming : kWindowManual,
-                   kWindowManual | kWindowAutoFaceFraming);
+        FillHeader(&p->header, sizeof(*p), following ? kWindowAutoFaceFraming : kWindowManual, caps);
         p->window = { (LONG)(now.x * kOne), (LONG)(now.y * kOne), (LONG)(now.size * kOne), 0 };
         *returned = sizeof(*p);
         return S_OK;
     }
 
-    /* One entry for each NV12 size of the camera. */
+    /* One entry for each supported size of the camera (NV12, plus RGB32 for Desk View). */
     HRESULT WindowCaps(ULONG flags, void *data, ULONG size, ULONG *returned)
     {
         CameraWindowCaps caps[32] = {};
@@ -1160,7 +1331,8 @@ private:
 
             if (FAILED(AvailableType(m_id, i, &type)))
                 break;
-            if (SUCCEEDED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) && subtype == MFVideoFormat_NV12)
+            if (SUCCEEDED(type->GetGUID(MF_MT_SUBTYPE, &subtype)) &&
+                (subtype == MFVideoFormat_NV12 || (m_deskView && subtype == MFVideoFormat_RGB32)))
                 MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &w, &h);
             type->Release();
             while (k < count && (caps[k].ResolutionX != (LONG)w || caps[k].ResolutionY != (LONG)h))
@@ -1206,16 +1378,22 @@ private:
     ULONG m_first = 0, m_queued = 0, m_flushes = 0;
 
     camera_effects *m_effects = nullptr;
+    desk_view *m_deskRgb = nullptr;
+    BYTE *m_deskRgbBuf = nullptr, *m_deskRgbBuf2 = nullptr;
     UINT32 m_width = 0, m_height = 0, m_defaultStride = 0;
-    bool m_nv12 = false, m_slowEnough = false;
+    LONG m_rgbDefaultStride = 0;
+    bool m_nv12 = false, m_rgb32 = false, m_slowEnough = false;
 
     ULONGLONG m_noise = kDenoisingAuto;
+    bool m_deskView = false;
     bool m_follow = false;
     camera_window m_window = { 0, 0, 1 }, m_shown = { 0, 0, 1 };
 };
 
 class Factory final : public IClassFactory {
 public:
+    constexpr explicit Factory(bool deskView) : m_deskView(deskView) {}
+
     STDMETHODIMP QueryInterface(REFIID iid, void **out) override
     {
         if (!out)
@@ -1236,7 +1414,7 @@ public:
         *out = nullptr;
         if (outer)
             return CLASS_E_NOAGGREGATION;
-        plugin = new (std::nothrow) CameraPlugin();
+        plugin = new (std::nothrow) CameraPlugin(m_deskView);
         if (!plugin)
             return E_OUTOFMEMORY;
         hr = plugin->Construct();
@@ -1253,16 +1431,24 @@ public:
             InterlockedDecrement(&g_objects);
         return S_OK;
     }
+
+private:
+    bool m_deskView;
 };
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
 {
-    static Factory factory;
+    static Factory faceTimeFactory(false);
+    static Factory deskViewFactory(true);
 
     if (!out)
         return E_POINTER;
     *out = nullptr;
-    return clsid == kPluginClsid ? factory.QueryInterface(iid, out) : CLASS_E_CLASSNOTAVAILABLE;
+    if (clsid == kPluginClsid)
+        return faceTimeFactory.QueryInterface(iid, out);
+    if (clsid == kDeskViewClsid)
+        return deskViewFactory.QueryInterface(iid, out);
+    return CLASS_E_CLASSNOTAVAILABLE;
 }
 
 STDAPI DllCanUnloadNow()

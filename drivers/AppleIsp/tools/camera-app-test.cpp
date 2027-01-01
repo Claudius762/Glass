@@ -195,6 +195,21 @@ static void Save(const char *name, const BYTE *bytes, UINT32 width, UINT32 heigh
     fclose(f);
 }
 
+static void SaveRaw(const char *name, const BYTE *bytes, size_t size)
+{
+    char path[MAX_PATH];
+    FILE *f;
+
+    snprintf(path, sizeof(path), "%s\\%s", g_folder, name);
+    f = fopen(path, "wb");
+    if (!f) {
+        Say("cannot write %s", path);
+        return;
+    }
+    fwrite(bytes, 1, size, f);
+    fclose(f);
+}
+
 static HRESULT Use(IMFSourceReader *reader, DWORD index, GUID *subtype, UINT32 *w, UINT32 *h, double *fps)
 {
     IMFMediaType *type;
@@ -493,6 +508,13 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
         Check(quiet < noisy * .7, "change from picture to picture: %.2f without the noise filter, %.2f with it", noisy, quiet);
         Save("effects whole view.bmp", clean, w, h, 8);
     }
+    {
+        Picture snap;
+        if (SUCCEEDED(Read(reader, &snap)) && snap.bytes) {
+            SaveRaw("effects-facetime-whole.nv12", snap.bytes, snap.size);
+            free(snap.bytes);
+        }
+    }
 
     Step(25, "fixed window");
     hr = Set(source, kPropertyDigitalWindow, kWindowManual, &middle);
@@ -532,8 +554,14 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
         hr = Window(source, &flags, &now);
         Say("      %2d s: window x %.2f y %.2f size %.2f", second, now.OriginX / (double)kOne, now.OriginY / (double)kOne,
             now.WindowSize / (double)kOne);
-        if (mean && second == 10)
+        if (mean && second == 10) {
             Save("effects automatic framing.bmp", mean, w, h, 8);
+            Picture snap;
+            if (SUCCEEDED(Read(reader, &snap)) && snap.bytes) {
+                SaveRaw("effects-facetime-centerstage.nv12", snap.bytes, snap.size);
+                free(snap.bytes);
+            }
+        }
         free(mean);
     }
     Check(SUCCEEDED(hr) && flags == kWindowAutoFaceFraming && now.WindowSize < kOne, "automatic framing gives a closer view: %s, mode %llu",
@@ -547,6 +575,91 @@ static void Effects(IMFMediaSource *source, IMFSourceReader *reader)
     free(plain);
     free(clean);
     free(closer);
+    free(again);
+}
+
+static void DeskViewEffects(IMFMediaSource *source, IMFSourceReader *reader)
+{
+    const UINT32 w = 1920, h = 1440;
+    const CameraWindowSetting full = { 0, 0, kOne, 0 }, middle = { kOne / 4, kOne / 4, kOne / 2, 0 };
+    HRESULT hr = E_FAIL;
+
+    Step(25, "start for Desk View effects");
+    for (DWORD i = 0;; i++) {
+        IMFMediaType *type;
+        GUID subtype;
+        UINT32 tw, th;
+
+        if (FAILED(reader->GetNativeMediaType(kVideo, i, &type)))
+            break;
+        type->GetGUID(MF_MT_SUBTYPE, &subtype);
+        MFGetAttributeSize(type, MF_MT_FRAME_SIZE, &tw, &th);
+        if (subtype == MFVideoFormat_NV12 && tw == w && th == h)
+            hr = reader->SetCurrentMediaType(kVideo, nullptr, type);
+        type->Release();
+        if (SUCCEEDED(hr))
+            break;
+    }
+    if (!Check(SUCCEEDED(hr), "Desk View NV12 1920x1440 for effects: 0x%08lx", (unsigned long)hr))
+        return;
+
+    free(Average(reader, w, h, 0, 5, nullptr));
+    Step(25, "Desk View brightness settle");
+    Settle(reader, w, h);
+
+    Step(25, "Desk View wide capture");
+    Check(FAILED(Set(source, kPropertyDigitalWindow, kWindowAutoFaceFraming, nullptr)),
+          "Desk View refuses automatic face framing");
+    hr = Set(source, kPropertyVideoTemporalDenoising, kDenoisingOn, nullptr);
+    Check(SUCCEEDED(hr), "Desk View noise filter on: %s", At(hr));
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &full);
+    Check(SUCCEEDED(hr), "Desk View whole view: %s", At(hr));
+
+    BYTE *wide = Average(reader, w, h, 20, 10, nullptr);
+    if (wide)
+        Save("effects desk view.bmp", wide, w, h, 8);
+    {
+        Picture snap;
+        if (SUCCEEDED(Read(reader, &snap)) && snap.bytes) {
+            SaveRaw("effects-deskview-1920x1440.nv12", snap.bytes, snap.size);
+            free(snap.bytes);
+        }
+    }
+
+    Step(25, "Desk View manual 2x zoom");
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &middle);
+    Check(SUCCEEDED(hr), "Desk View 2x zoom: %s", At(hr));
+    BYTE *zoomed = Average(reader, w, h, 15, 5, nullptr);
+    if (zoomed)
+        Save("effects desk view zoom.bmp", zoomed, w, h, 8);
+    {
+        Picture snap;
+        if (SUCCEEDED(Read(reader, &snap)) && snap.bytes) {
+            SaveRaw("effects-deskview-zoom.nv12", snap.bytes, snap.size);
+            free(snap.bytes);
+        }
+    }
+    hr = Set(source, kPropertyDigitalWindow, kWindowManual, &full);
+    Check(SUCCEEDED(hr), "Desk View whole view restored: %s", At(hr));
+    BYTE *again = Average(reader, w, h, 15, 5, nullptr);
+    if (Check(wide && zoomed && again, "Desk View pictures before, in and after zoom")) {
+        double same = 0, other = 0;
+        for (size_t b = 0; b < (size_t)w * h; b++)
+            wide[b] = (BYTE)((wide[b] + again[b] + 1) / 2);
+        for (UINT32 y = 0; y < h / 2; y++)
+            for (UINT32 x = 0; x < w / 2; x++) {
+                const BYTE *c = zoomed + (size_t)y * 2 * w + x * 2;
+                const int v = (c[0] + c[1] + c[w] + c[w + 1] + 2) / 4;
+                same += abs(v - wide[(size_t)(y + h / 4) * w + x + w / 4]);
+                other += abs(v - wide[(size_t)y * 2 * w + x * 2]);
+            }
+        same /= (double)(w / 2) * (h / 2);
+        other /= (double)(w / 2) * (h / 2);
+        Check(same < other * .75, "Desk View 2x zoom matches centre (diff %.1f vs whole %.1f)", same, other);
+    }
+    Set(source, kPropertyVideoTemporalDenoising, kDenoisingAuto, nullptr);
+    free(wide);
+    free(zoomed);
     free(again);
 }
 
@@ -577,6 +690,19 @@ static void Test(IMFActivate *device, const char *camera, bool effects, bool mai
         const ULONGLONG can = control ? control->GetCapabilities() : 0;
 
         Check(SUCCEEDED(hr) && can == kWindowAutoFaceFraming, "the camera service uses the plug-in: %s, can do 0x%llx", At(hr), can);
+    } else if (!main && effects) {
+        const ULONGLONG can = control ? control->GetCapabilities() : ~0ULL;
+
+        Check(SUCCEEDED(hr) && can == kWindowManual,
+              "Desk View window control via plug-in: %s (caps 0x%llx)", At(hr), can);
+        IMFExtendedCameraControl *noiseCtl = nullptr;
+        HRESULT hrNoise = Control(source, kPropertyVideoTemporalDenoising, &noiseCtl);
+        const ULONGLONG ncan = noiseCtl ? noiseCtl->GetCapabilities() : 0;
+
+        Check(SUCCEEDED(hrNoise) && ncan == (kDenoisingAuto | kDenoisingOn | kDenoisingOff),
+              "Desk View noise control via plug-in: %s (caps 0x%llx)", At(hrNoise), ncan);
+        if (noiseCtl)
+            noiseCtl->Release();
     } else {
         /* A source that cannot even be asked says nothing about the plug-in. */
         Check(FAILED(hr) && strcmp(g_call, "IMFGetService"), "%s: no plug-in, as expected (%s)", camera, At(hr));
@@ -590,6 +716,8 @@ static void Test(IMFActivate *device, const char *camera, bool effects, bool mai
     }
     if (main && effects)
         Effects(source, reader);
+    else if (!main && effects)
+        DeskViewEffects(source, reader);
 out:
     Step(30, "closing %s", camera);
     if (reader)

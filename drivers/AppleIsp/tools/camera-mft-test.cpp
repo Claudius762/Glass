@@ -26,6 +26,8 @@
 
 static const CLSID kPluginClsid = {
     0xf999bbee, 0x2ff7, 0x4a10, { 0xb8, 0x2a, 0x5d, 0x10, 0x6e, 0xc6, 0x52, 0x3a } };
+static const CLSID kDeskViewClsid = {
+    0x4a7f2e18, 0x9c63, 0x4b5d, { 0xa8, 0x1e, 0x3c, 0x9b, 0x2f, 0x4d, 0x7e, 0x10 } };
 static const LONG kOne = 1 << 24;
 static int g_bad;
 
@@ -54,6 +56,8 @@ static const struct {
     { &MFVideoFormat_NV12, 1280, 720, 30 },
     { &MFVideoFormat_NV12, 640, 480, 30 },
     { &MFVideoFormat_NV12, 1920, 1080, 60 },
+    { &MFVideoFormat_NV12, 1920, 1440, 30 },
+    { &MFVideoFormat_RGB32, 1920, 1440, 30 },
 };
 
 /* The camera as the plug-in sees it. */
@@ -363,11 +367,11 @@ static void Switches()
     CHECK(n == 40 && d.header.Flags == kDenoisingAuto && d.header.Capability == 7, "noise header");
     CHECK(FAILED(SetNoise(3)) && FAILED(SetNoise(0)), "bad noise value accepted");
     hr = Property(kPropertyDigitalWindowConfigCaps, KSPROPERTY_TYPE_GET, nullptr, 0, &n);
-    CHECK(hr == HRESULT_FROM_WIN32(ERROR_MORE_DATA) && n == 32 + 8 + 3 * 40, "caps size %lu", (unsigned long)n);
+    CHECK(hr == HRESULT_FROM_WIN32(ERROR_MORE_DATA) && n == 32 + 8 + 4 * 40, "caps size %lu", (unsigned long)n);
     OK(Property(kPropertyDigitalWindowConfigCaps, KSPROPERTY_TYPE_GET, data, sizeof(data), &n));
     const CameraWindowCapsHeader *caps = (const CameraWindowCapsHeader *)(data + 32);
     const CameraWindowCaps *first = (const CameraWindowCaps *)(caps + 1);
-    CHECK(caps->Count == 3 && caps->Size == 8 + 3 * 40 && first->ResolutionX == 1920 && first->ResolutionY == 1080, "caps");
+    CHECK(caps->Count == 4 && caps->Size == 8 + 4 * 40 && first->ResolutionX == 1920 && first->ResolutionY == 1080, "caps");
     CHECK(FAILED(Property(kPropertyDigitalWindowConfigCaps, KSPROPERTY_TYPE_SET, data, sizeof(data), &n)), "caps can be set");
     OK(Property(kPropertyDigitalWindow, KSPROPERTY_TYPE_BASICSUPPORT, data, sizeof(ULONG), &n));
     CHECK(n == 4 && (*(ULONG *)data & 3) == 3, "support flags");
@@ -656,6 +660,274 @@ int main(int argc, char **argv)
     CHECK(camera.refs == 1, "camera still referenced %ld times", (long)camera.refs);
     CloseHandle(stopper);
     CloseHandle(thread);
+
+    /* Now exercise the Desk View COM class (lens dewarp + overhead homography). */
+    {
+        IClassFactory *dvFactory = nullptr;
+        IMFShutdown *dvShutdown = nullptr;
+        IMFAttributes *dvInit = nullptr;
+        HANDLE dvThread = nullptr;
+
+        g_ignoreChanges = false;
+        g_cameraAnswer = S_OK;
+        OK(get(kDeskViewClsid, __uuidof(IClassFactory), (void **)&dvFactory));
+        OK(dvFactory->CreateInstance(nullptr, __uuidof(IMFDeviceTransform), (void **)&g_plugin));
+        dvFactory->Release();
+        OK(g_plugin->QueryInterface(__uuidof(IMFMediaEventGenerator), (void **)&g_events));
+        OK(g_plugin->QueryInterface(IID_IKsControl, (void **)&g_control));
+        OK(g_plugin->QueryInterface(__uuidof(IMFShutdown), (void **)&dvShutdown));
+        OK(MFCreateAttributes(&dvInit, 1));
+        OK(dvInit->SetUnknown(kConnectedFilterKsControl, static_cast<IMFDeviceTransform *>(&camera)));
+        OK(g_plugin->InitializeTransform(dvInit));
+        dvInit->Release();
+        dvThread = CreateThread(nullptr, 0, Service, nullptr, 0, nullptr);
+        CHECK(dvThread != nullptr, "Desk View event thread");
+
+        OK(Start(5)); /* 1920x1440 NV12 30 fps */
+
+        /* Desk View exposes manual zoom only (no AutoFaceFraming) + noise filter. */
+        {
+            WindowPayload wp = {};
+            ULONG got = 0;
+
+            OK(Property(kPropertyDigitalWindow, KSPROPERTY_TYPE_GET, &wp, sizeof(wp), &got));
+            CHECK(got == sizeof(wp) && wp.header.Capability == kWindowManual && wp.header.Flags == kWindowManual,
+                  "Desk View window caps 0x%llx flags 0x%llx", wp.header.Capability, wp.header.Flags);
+            CHECK(SetWindow(kWindowAutoFaceFraming, 0, 0, 0) == E_INVALIDARG,
+                  "Desk View accepted AutoFaceFraming");
+            OK(SetWindow(kWindowManual, 0, 0, kOne));
+        }
+
+        /* With noise OFF and 1.0x window, Desk View must still run the overhead warp. */
+        OK(SetNoise(kDenoisingOff));
+
+        /* Paint a bright chromatic target on the lower-right of the sensor;
+         * the 180-degree overhead projection must map it into the upper-left. */
+        {
+            IMFSample *in;
+            IMFMediaBuffer *buf;
+            IMF2DBuffer *b2 = nullptr;
+            BYTE *y = nullptr;
+            LONG pitch = 0;
+            const UINT32 w = 1920, h = 1440;
+
+            OK(MFCreate2DMediaBuffer(w, h, MFVideoFormat_NV12.Data1, FALSE, &buf));
+            OK(buf->QueryInterface(__uuidof(IMF2DBuffer), (void **)&b2));
+            OK(b2->Lock2D(&y, &pitch));
+            BYTE *uv = y + (size_t)pitch * h;
+            for (UINT32 r = 0; r < h; r++)
+                memset(y + (size_t)r * pitch, 32, w);
+            for (UINT32 r = 0; r < h / 2; r++)
+                memset(uv + (size_t)r * pitch, 128, w);
+            /* Lower-right sensor patch (sx ~ 2100..2550, sy ~ 2400..2800 -> x 1320..1620, y 1200..1400) */
+            for (UINT32 r = 1200; r < 1400; r++)
+                memset(y + (size_t)r * pitch + 1320, 220, 300);
+            for (UINT32 r = 600; r < 700; r++)
+                for (UINT32 c = 660; c < 810; c++) {
+                    uv[(size_t)r * pitch + c * 2] = 60;
+                    uv[(size_t)r * pitch + c * 2 + 1] = 200;
+                }
+            b2->Unlock2D();
+            b2->Release();
+            OK(MFCreateSample(&in));
+            OK(in->AddBuffer(buf));
+            OK(in->SetSampleTime(1000000));
+            OK(in->SetSampleDuration(333333));
+            buf->Release();
+
+            double ms = 0;
+            IMFSample *out = Through(in, &ms);
+            BYTE *after = Bytes(out, &size2);
+            double ulSum = 0, lrSum = 0, ulU = 0, ulV = 0;
+            int ulHit = 0;
+            for (UINT32 r = 0; r < h / 2; r++)
+                for (UINT32 c = 0; c < w / 2; c++) {
+                    BYTE py = after[(size_t)r * w + c];
+                    ulSum += py;
+                    if (py > 180) {
+                        ulHit++;
+                        ulU += after[(size_t)w * h + (size_t)(r / 2) * w + (c & ~1u)];
+                        ulV += after[(size_t)w * h + (size_t)(r / 2) * w + (c & ~1u) + 1];
+                    }
+                }
+            for (UINT32 r = h / 2; r < h; r++)
+                for (UINT32 c = w / 2; c < w; c++)
+                    lrSum += after[(size_t)r * w + c];
+            CHECK(ulHit > 5000, "Desk View warp missed upper-left marker (%d hits, ul=%.1f lr=%.1f)",
+                  ulHit, ulSum / ((double)w * h / 4), lrSum / ((double)w * h / 4));
+            if (ulHit > 0) {
+                ulU /= ulHit;
+                ulV /= ulHit;
+                CHECK(ulU < 90 && ulV > 170, "Desk View chroma misaligned (U=%.1f V=%.1f)", ulU, ulV);
+            }
+            CHECK(lrSum / ((double)w * h / 4) < 50.0, "Desk View lower-right should be background");
+            printf("Desk View 1920x1440 first-frame (LUT build + warp): %.1f ms, upper-left marker=%d px (U=%.1f V=%.1f)\n",
+                   ms, ulHit, ulU, ulV);
+            free(after);
+            Finish(in, out);
+        }
+
+        /* Verify Desk View 2x manual zoom matches the center of the post-warp NV12 image. */
+        {
+            const UINT32 w = 1920, h = 1440;
+            OK(SetNoise(kDenoisingOff));
+            OK(SetWindow(kWindowManual, 0, 0, kOne));
+            IMFSample *in1 = Picture(w, h, true, 2000000000ll, 1, 0, 0, 0);
+            IMFSample *out1 = Through(in1, nullptr);
+            BYTE *wide = Bytes(out1, &size);
+            Finish(in1, out1);
+
+            OK(SetWindow(kWindowManual, kOne / 4, kOne / 4, kOne / 2));
+            IMFSample *in2 = Picture(w, h, true, 2000333333ll, 1, 0, 0, 0);
+            IMFSample *out2 = Through(in2, nullptr);
+            BYTE *zoom = Bytes(out2, &size2);
+            Finish(in2, out2);
+
+            double same = 0, other = 0;
+            for (UINT32 r = 0; r < h / 2; r++)
+                for (UINT32 c = 0; c < w / 2; c++) {
+                    const BYTE *p = zoom + (size_t)r * 2 * w + c * 2;
+                    const int v = (p[0] + p[1] + p[w] + p[w + 1] + 2) / 4;
+                    same += abs(v - wide[(size_t)(r + h / 4) * w + c + w / 4]);
+                    other += abs(v - wide[(size_t)r * 2 * w + c * 2]);
+                }
+            same /= (double)(w / 2) * (h / 2);
+            other /= (double)(w / 2) * (h / 2);
+            CHECK(same < 2.0 && same < other * 0.5,
+                  "Desk View NV12 2x zoom mismatch: same=%.2f other=%.2f", same, other);
+            free(wide);
+            free(zoom);
+            OK(SetWindow(kWindowManual, 0, 0, kOne));
+        }
+
+        /* Measure steady-state Desk View speed (warp only, then noise + warp, then + 2x zoom). */
+        Speed(5, "Desk View warp");
+        OK(SetNoise(kDenoisingOn));
+        Speed(5, "Desk View noise + warp");
+        OK(SetWindow(kWindowManual, kOne / 4, kOne / 4, kOne / 2));
+        Speed(5, "Desk View noise + warp + 2x zoom");
+
+        /* RGB32 1920x1440 (Windows Camera UWP default format): Desk View MUST warp & zoom BGRA32 too! */
+        OK(Start(6));
+        OK(SetWindow(kWindowManual, 0, 0, kOne));
+        {
+            const UINT32 w = 1920, h = 1440;
+            IMFSample *in;
+            IMFMediaBuffer *buf;
+            BYTE *p = nullptr;
+
+            OK(MFCreateMemoryBuffer(w * h * 4, &buf));
+            OK(buf->Lock(&p, nullptr, nullptr));
+            for (UINT32 i = 0; i < w * h; i++) {
+                p[i * 4 + 0] = 20;
+                p[i * 4 + 1] = 20;
+                p[i * 4 + 2] = 20;
+                p[i * 4 + 3] = 255;
+            }
+            /* Paint bright red (B=10, G=20, R=230) in lower-right of raw sensor */
+            for (UINT32 r = 1200; r < 1400; r++)
+                for (UINT32 c = 1320; c < 1620; c++) {
+                    BYTE *px = p + ((size_t)r * w + c) * 4;
+                    px[0] = 10; px[1] = 20; px[2] = 230; px[3] = 255;
+                }
+            buf->Unlock();
+            OK(buf->SetCurrentLength(w * h * 4));
+            OK(MFCreateSample(&in));
+            OK(in->AddBuffer(buf));
+            OK(in->SetSampleTime(3000000000ll));
+            buf->Release();
+
+            double ms = 0;
+            IMFSample *out = Through(in, &ms);
+            BYTE *after = Bytes(out, &size2);
+            int ulRed = 0, lrRed = 0;
+            for (UINT32 r = 0; r < h / 2; r++)
+                for (UINT32 c = 0; c < w / 2; c++) {
+                    const BYTE *px = after + ((size_t)r * w + c) * 4;
+                    if (px[2] > 180 && px[0] < 40 && px[3] == 255)
+                        ulRed++;
+                }
+            for (UINT32 r = h / 2; r < h; r++)
+                for (UINT32 c = w / 2; c < w; c++) {
+                    const BYTE *px = after + ((size_t)r * w + c) * 4;
+                    if (px[2] > 180)
+                        lrRed++;
+                }
+            CHECK(ulRed > 5000 && lrRed == 0,
+                  "Desk View RGB32 warp failed (ulRed=%d lrRed=%d)", ulRed, lrRed);
+            printf("Desk View RGB32 1920x1440: %.1f ms, upper-left red=%d px\n", ms, ulRed);
+
+            /* Verify RGB32 2x manual zoom matches the center of a 1x warped RGB32 gradient */
+            auto makeRgbGrad = [&](LONGLONG ts) -> IMFSample * {
+                IMFSample *s;
+                IMFMediaBuffer *b;
+                BYTE *g = nullptr;
+                OK(MFCreateMemoryBuffer(w * h * 4, &b));
+                OK(b->Lock(&g, nullptr, nullptr));
+                for (UINT32 r = 0; r < h; r++)
+                    for (UINT32 c = 0; c < w; c++) {
+                        BYTE *px = g + ((size_t)r * w + c) * 4;
+                        px[0] = (BYTE)(c * 255 / w);
+                        px[1] = (BYTE)(r * 255 / h);
+                        px[2] = (BYTE)(((c + r) * 127) / (w + h) + 64);
+                        px[3] = 255;
+                    }
+                b->Unlock();
+                OK(b->SetCurrentLength(w * h * 4));
+                OK(MFCreateSample(&s));
+                OK(s->AddBuffer(b));
+                OK(s->SetSampleTime(ts));
+                b->Release();
+                return s;
+            };
+            IMFSample *inW = makeRgbGrad(3000333333ll);
+            IMFSample *outW = Through(inW, nullptr);
+            BYTE *wideRgb = Bytes(outW, &size);
+            Finish(inW, outW);
+
+            OK(SetWindow(kWindowManual, kOne / 4, kOne / 4, kOne / 2));
+            IMFSample *inZ = makeRgbGrad(3000666666ll);
+            IMFSample *outZ = Through(inZ, nullptr);
+            BYTE *zoomRgb = Bytes(outZ, &size2);
+            Finish(inZ, outZ);
+
+            double sameR = 0, otherR = 0;
+            for (UINT32 r = 0; r < h / 2; r++)
+                for (UINT32 c = 0; c < w / 2; c++) {
+                    const BYTE *z00 = zoomRgb + ((size_t)r * 2 * w + c * 2) * 4;
+                    const BYTE *z10 = z00 + 4;
+                    const BYTE *z01 = z00 + (size_t)w * 4;
+                    const BYTE *z11 = z01 + 4;
+                    const BYTE *wc = wideRgb + ((size_t)(r + h / 4) * w + c + w / 4) * 4;
+                    const BYTE *wo = wideRgb + ((size_t)r * 2 * w + c * 2) * 4;
+                    for (int ch = 0; ch < 3; ch++) {
+                        int v = (z00[ch] + z10[ch] + z01[ch] + z11[ch] + 2) / 4;
+                        sameR += abs(v - wc[ch]);
+                        otherR += abs(v - wo[ch]);
+                    }
+                }
+            sameR /= (double)(w / 2) * (h / 2) * 3.0;
+            otherR /= (double)(w / 2) * (h / 2) * 3.0;
+            CHECK(size2 == w * h * 4 && zoomRgb[3] == 255 && sameR < 2.0 && sameR < otherR * 0.5,
+                  "Desk View RGB32 2x zoom mismatch: same=%.2f other=%.2f a=%u", sameR, otherR, zoomRgb[3]);
+            free(wideRgb);
+            free(zoomRgb);
+
+            free(after);
+            Finish(in, out);
+        }
+
+        OK(dvShutdown->Shutdown());
+        CHECK(WaitForSingleObject(dvThread, 5000) == WAIT_OBJECT_0, "Desk View events still open");
+        dvShutdown->Release();
+        g_control->Release();
+        g_events->Release();
+        CHECK(g_plugin->Release() == 0, "Desk View plug-in still referenced");
+        CHECK(canUnload() == S_OK, "cannot unload after Desk View");
+        CHECK(camera.refs == 1, "camera still referenced %ld times after Desk View", (long)camera.refs);
+        CloseHandle(dvThread);
+    }
+
     MFShutdown();
     if (g_bad)
         printf("%d problems\n", g_bad);
