@@ -4790,6 +4790,7 @@ static VOID AgxwDisplayFlipWorkerRun(
     _Inout_opt_ PAGXW_DISPLAY_THREAD_STATE ThreadState)
 {
     HANDLE gpu_write_blocked_allocation = NULL;
+    ULONG64 gpu_write_blocked_generation = 0u;
     BOOLEAN stopping = FALSE;          /* producer S1, I1.11 */
     BOOLEAN removal_waiting = FALSE;
     BOOLEAN parked_slots_busy = FALSE; /* producer S1, I1.5 (b) */
@@ -4986,8 +4987,9 @@ static VOID AgxwDisplayFlipWorkerRun(
                     (VOID)InterlockedExchange(
                         &adapter->DisplayFirstFrameHoldPasses, 0);
             } else if (AgxwDisplayAllocationGpuWritePendingLocked(
-                    adapter, view.Allocation)) {
+                    adapter, view.Allocation, generation)) {
                 gpu_write_blocked_allocation = view.Allocation;
+                gpu_write_blocked_generation = generation;
             } else if (AgxwDisplayAllocationNeverWrittenLocked(
                            adapter, view.Allocation) &&
                        InterlockedCompareExchange64(
@@ -5879,7 +5881,8 @@ FlipDone:
         KeEnterCriticalRegion();
         ExAcquirePushLockShared(&adapter->DeviceLock);
         still_pending = AgxwDisplayAllocationGpuWritePendingLocked(
-            adapter, gpu_write_blocked_allocation);
+            adapter, gpu_write_blocked_allocation,
+            gpu_write_blocked_generation);
         ExReleasePushLockShared(&adapter->DeviceLock);
         KeLeaveCriticalRegion();
         /* Part 3 R2: also a park whose timer wake this pass may have lost,

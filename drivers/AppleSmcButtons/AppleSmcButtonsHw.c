@@ -398,6 +398,14 @@ AppleSmcButtonsCheckWake(
     PoSetSystemState(ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_USER_PRESENT);
 }
 
+static __inline BOOLEAN
+AppleSmcButtonsStopping(
+    PAPPLE_SMC_BUTTONS_CONTEXT Context
+    )
+{
+    return (KeReadStateEvent(&Context->PollStop) != 0) ? TRUE : FALSE;
+}
+
 static VOID
 AppleSmcButtonsPollOnce(
     PAPPLE_SMC_BUTTONS_CONTEXT Context
@@ -408,6 +416,9 @@ AppleSmcButtonsPollOnce(
     BOOLEAN lidRead = TRUE;
     UINT32 prevPresses = Context->PressCount;
 
+    if (AppleSmcButtonsStopping(Context))
+        return;
+
     Context->Settled = FALSE;
     AppleSmcButtonsCheckWake(Context);
 
@@ -417,6 +428,9 @@ AppleSmcButtonsPollOnce(
             return; /* transport not up yet; retry next tick */
         Context->TelemetryDirty = TRUE;
     }
+
+    if (AppleSmcButtonsStopping(Context))
+        return;
 
     /*
      * Reading bHLD is authoritative for the current pressed state AND forces an
@@ -429,9 +443,13 @@ AppleSmcButtonsPollOnce(
         /* Interface likely vanished (owner stopped): drop it and re-find. */
         AppleSmcButtonsLinkClose(&Context->Link);
         Context->TelemetryDirty = TRUE;
-        AppleSmcButtonsPublishTelemetry(Context);
+        if (!AppleSmcButtonsStopping(Context))
+            AppleSmcButtonsPublishTelemetry(Context);
         return;
     }
+
+    if (AppleSmcButtonsStopping(Context))
+        return;
 
     (VOID)AppleSmcButtonsLinkQueryStatus(&Context->Link);
     if (Context->NotificationCountSeen != Context->Link.NotificationCount)
@@ -446,9 +464,10 @@ AppleSmcButtonsPollOnce(
 
     /* Poll MSLD (lid switch) immediately on first tick, every ~480 ms when display
      * is on (8 x 60 ms), or every 250 ms tick when display is off so lid-open wakes promptly. */
-    if (!Context->LidStateKnown ||
-        InterlockedCompareExchange(&Context->DisplayOff, 0, 0) != 0 ||
-        (Context->LidPollTick % 8u) == 0u) {
+    if (!AppleSmcButtonsStopping(Context) &&
+        (!Context->LidStateKnown ||
+         InterlockedCompareExchange(&Context->DisplayOff, 0, 0) != 0 ||
+         (Context->LidPollTick % 8u) == 0u)) {
         BOOLEAN closed = FALSE;
 
         lidRead = NT_SUCCESS(AppleSmcButtonsLinkReadLidClosed(&Context->Link, &closed));
@@ -492,7 +511,8 @@ AppleSmcButtonsPollOnce(
     Context->Settled = lidRead && !Context->PressActive && !Context->Wake.swallow &&
                        !Context->ReleasePending && !Context->KeysAsserted;
 
-    AppleSmcButtonsPublishTelemetry(Context);
+    if (!AppleSmcButtonsStopping(Context))
+        AppleSmcButtonsPublishTelemetry(Context);
 }
 
 static KSTART_ROUTINE AppleSmcButtonsPollRoutine;

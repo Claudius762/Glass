@@ -4599,6 +4599,9 @@ typedef struct _AGXW_ADAPTER {
      * non-paging at head, or held behind an older G17 render; appended
      * strictly at tail). */
     volatile LONG64 PagingHeadSinceTick;
+    /* AGXW_HELD_WRITE entries, under FenceDependencyLock (appended at tail;
+     * earlier offsets frozen). */
+    LIST_ENTRY HeldWriteList;
     /* Table pages kept per VA range (FAILURE-MODES-keep-table-pages.md):
      * AgxwKeepTablePages, on unless 0; the tables moved to their range's page;
      * those left where they were; the kept pages given to another table. */
@@ -6750,9 +6753,15 @@ ULONG AgxwDisplayAllocationStride(
 BOOLEAN AgxwDisplayAllocationIsPrimary(
     _In_ PAGXW_ADAPTER Adapter,
     _In_ HANDLE AllocationHandle);
+/* FlipGeneration orders the flip against packets still on a software list. */
 BOOLEAN AgxwDisplayAllocationGpuWritePendingLocked(
     _In_ PAGXW_ADAPTER Adapter,
-    _In_ HANDLE AllocationHandle);
+    _In_ HANDLE AllocationHandle,
+    _In_ ULONG64 FlipGeneration);
+BOOLEAN AgxwSubmitHeldWritePrecedesFlip(
+    _In_ PAGXW_ADAPTER Adapter,
+    _In_ const VOID *Allocation,
+    _In_ ULONG64 FlipGeneration);
 BOOLEAN AgxwDisplayAllocationNeverWrittenLocked(
     _In_ PAGXW_ADAPTER Adapter, _In_ HANDLE AllocationHandle);
 /* Producer S1 (D3): a standard primary's state for the flip worker, under

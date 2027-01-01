@@ -323,6 +323,11 @@ def fence(tree, d, out, header):
         gen += defines(sub_text, {'AGXW_SUBMIT_HEAP_WAIT_BUDGET_100NS'})
         start = header.index('typedef enum _AGXW_VM_HEAP_RELIEF {')
         gen.append(header[start:header.index(';', start) + 1])
+    if 'AgxwSubmitHeldWriteInsert(' in sub_text:    # flips held for queued writes
+        fns += [function(sub_text, n) for n in ('AgxwSubmitHeldWriteInsert', 'AgxwSubmitHeldWriteUnlink',
+                                                'AgxwSubmitHeldWritePrecedesFlip')]
+        gen += defines(sub_text, {'AGXW_HELD_WRITE_TARGETS'}) + [typedef(sub_text, 'AGXW_HELD_WRITE'),
+                                                                '#define HARNESS_HELD_WRITE 1']
     gen += [typedef(texts[f], n) for f, n in FENCE_TYPES if 'typedef struct _' + n + ' {' in texts[f]]
     gen += [prototype(f) for f in fns] + stubs + ['#include "fence-model.c"'] + fns + ['#include "fence-cases.c"']
     (out / 'gen-fence.c').write_text('\n'.join(gen) + '\n')

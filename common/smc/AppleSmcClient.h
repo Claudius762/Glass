@@ -150,6 +150,16 @@ AppleSmcClientCallHandle(
 }
 
 /*
+ * Bounded cancelable IRP timeout for diagnostic SMC IOCTLs, matching Linux's
+ * SMC_TIMEOUT_MS (500 ms) and AppleSmcGpio's APPLE_SMC_SESSION_POLL_LIMIT
+ * (500000 us).  When AppleSmcGpio handles the request in its preprocess
+ * callback, IoCallDriver completes synchronously and this timer is never
+ * armed; it only engages if the IRP is forwarded to GpioClx (e.g. while
+ * AppleSmcGpio is unpublished during stop/D3) and pended on a queue.
+ */
+#define APPLE_SMC_CLIENT_IOCTL_TIMEOUT_MS 500u
+
+/*
  * Direct IRP IOCTL round-trip (IoBuildDeviceIoControlRequest).
  * When TimeoutMs > 0, waits at most TimeoutMs milliseconds; on timeout,
  * cancels the IRP and waits for completion so stack buffers stay valid.
@@ -195,7 +205,15 @@ AppleSmcClientCallIrp(
             timeout.QuadPart = -10000LL * (LONGLONG)TimeoutMs;
             if (KeWaitForSingleObject(&evt, Executive, KernelMode, FALSE,
                                       &timeout) == STATUS_TIMEOUT) {
-                IoCancelIrp(irp);
+                KIRQL irql;
+
+                /* The APC that frees the IRP sets the event as well.  It
+                 * cannot run at APC_LEVEL, so while the event is clear the
+                 * IRP is still there. */
+                KeRaiseIrql(APC_LEVEL, &irql);
+                if (KeReadStateEvent(&evt) == 0)
+                    IoCancelIrp(irp);
+                KeLowerIrql(irql);
                 (VOID)KeWaitForSingleObject(&evt, Executive, KernelMode,
                                             FALSE, NULL);
             }
@@ -229,7 +247,7 @@ AppleSmcClientOneShot(
         return STATUS_INVALID_DEVICE_STATE;
 
     AppleSmcClientInit(&cli);
-    status = AppleSmcClientOpen(&cli, FILE_READ_DATA | SYNCHRONIZE, FALSE);
+    status = AppleSmcClientOpen(&cli, FILE_READ_DATA | SYNCHRONIZE, TRUE);
     if (!NT_SUCCESS(status))
         return status;
 
@@ -240,7 +258,9 @@ AppleSmcClientOneShot(
         RtlCopyMemory(inBuf.Key, Key, 4u);
     inBuf.Size = Size;
 
-    status = AppleSmcClientCallHandle(&cli, &inBuf, dst);
+    status = AppleSmcClientCallIrp(cli.DeviceObject, cli.FileObject,
+                                   &inBuf, dst,
+                                   APPLE_SMC_CLIENT_IOCTL_TIMEOUT_MS);
     AppleSmcClientClose(&cli);
     return status;
 }
