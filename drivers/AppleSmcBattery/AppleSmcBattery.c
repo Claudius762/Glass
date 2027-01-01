@@ -925,6 +925,14 @@ AppleSmcBatteryPollMissed(
     AppleSmcBatteryCommit(Context, &report, &stats, FALSE, NULL, 0);
 }
 
+static __inline BOOLEAN
+AppleSmcBatteryStopping(
+    PAPPLE_SMC_BATTERY_CONTEXT Context
+    )
+{
+    return (KeReadStateEvent(&Context->PollStop) != 0) ? TRUE : FALSE;
+}
+
 /*
  * One pass over the catalogue.  Widths come from the firmware (GET_KEY_INFO)
  * and are checked against the catalogue before the read, so a key whose width
@@ -959,8 +967,13 @@ AppleSmcBatteryPollOnce(
         BOOLEAN ok = FALSE;
         BOOLEAN accepted = FALSE;
 
+        if (AppleSmcBatteryStopping(Context))
+            return;
+
         status = AppleSmcBatteryLinkGetKeyInfo(
             &Context->Link, (const UCHAR *)entry->name, &firmwareSize);
+        if (AppleSmcBatteryStopping(Context))
+            return;
         if (NT_SUCCESS(status) && firmwareSize == entry->size) {
             status = AppleSmcBatteryLinkReadKey(
                 &Context->Link, (const UCHAR *)entry->name, entry->size, raw);
@@ -987,6 +1000,9 @@ AppleSmcBatteryPollOnce(
             failedRequiredFirmwareSize = firmwareSize;
         }
     }
+
+    if (AppleSmcBatteryStopping(Context))
+        return;
 
     /*
      * B0RM's byte order from the firmware generation (macsmc-power.c:
@@ -1020,11 +1036,14 @@ AppleSmcBatteryPollOnce(
             }
         } else if (status != STATUS_DEVICE_NOT_READY &&
                    status != STATUS_IO_TIMEOUT &&
+                   status != STATUS_CANCELLED &&
                    status != STATUS_INVALID_DEVICE_REQUEST &&
                    status != STATUS_REVISION_MISMATCH) {
             Context->B0rmOrderAttempts++;
         }
     }
+    if (AppleSmcBatteryStopping(Context))
+        return;
     if (Context->B0rmOrderKnown) {
         sample.b0rm_native.present = true;
         sample.b0rm_native.value = Context->B0rmNative != FALSE;
@@ -1054,6 +1073,9 @@ AppleSmcBatteryPollThread(
         BOOLEAN dark;
         ULONG intervalMs;
 
+        if (AppleSmcBatteryStopping(context))
+            break;
+
         /*
          * Stamped before the pass, so a record whose last_poll_start_time is
          * far ahead of its last_poll_complete_time names a pass that went into
@@ -1078,6 +1100,8 @@ AppleSmcBatteryPollThread(
                 context->B0rmOrderAttempts = 0;
                 AppleSmcBatteryStageReached(context,
                                             APPLE_SMC_BATTERY_STAGE_LINK_OPEN);
+                if (AppleSmcBatteryStopping(context))
+                    break;
                 (VOID)AppleSmcBatteryLinkQueryStatus(&context->Link);
                 if (context->Link.SessionUp != 0)
                     AppleSmcBatteryStageReached(
@@ -1085,10 +1109,16 @@ AppleSmcBatteryPollThread(
             }
         }
 
+        if (AppleSmcBatteryStopping(context))
+            break;
+
         if (context->Link.Open)
             AppleSmcBatteryPollOnce(context);
         else
             AppleSmcBatteryPollMissed(context);
+
+        if (AppleSmcBatteryStopping(context))
+            break;
 
         /*
          * Publish every pass, INCLUDING the passes where the link never

@@ -35,6 +35,9 @@
 /* ACPI OEM OperationRegion space for SMC ThermalZones + Lid */
 #define SMCS_ACPI_OPREGION_SPACE 0x80u
 
+/* Match AppleSmcGpio's APPLE_SMCGPIO_DSD_TIMEOUT_SECONDS for ACPI method eval. */
+#define SMCS_ACPI_EVAL_TIMEOUT_SECONDS 2u
+
 #define SMCS_LOG(_level, _fmt, ...) \
     KdPrintEx((DPFLTR_IHVDRIVER_ID, (_level), "AppleSmcSensors: " _fmt, __VA_ARGS__))
 
@@ -199,6 +202,12 @@ SmcsMilliCToTenthsKelvin(int32_t MilliC)
 
 /* ----------------------------------------------------- SMC link transport - */
 
+static __inline BOOLEAN
+SmcsStopping(PSMCS_CONTEXT Ctx)
+{
+    return (KeReadStateEvent(&Ctx->StopEvent) != 0) ? TRUE : FALSE;
+}
+
 static VOID
 SmcsLinkClose(PSMCS_CONTEXT Ctx)
 {
@@ -213,7 +222,7 @@ SmcsLinkOpen(PSMCS_CONTEXT Ctx)
     if (Ctx->SmcClient.Open)
         return STATUS_SUCCESS;
 
-    status = AppleSmcClientOpen(&Ctx->SmcClient, FILE_READ_DATA | SYNCHRONIZE, FALSE);
+    status = AppleSmcClientOpen(&Ctx->SmcClient, FILE_READ_DATA | SYNCHRONIZE, TRUE);
     if (!NT_SUCCESS(status))
         return status;
 
@@ -237,7 +246,10 @@ SmcsReadKey(PSMCS_CONTEXT Ctx, const char Key[4], UCHAR *OutBuf, UCHAR MaxLen, U
     in.Size     = MaxLen;
     RtlCopyMemory(in.Key, Key, 4);
 
-    status = AppleSmcClientCallHandle(&Ctx->SmcClient, &in, &out);
+    status = AppleSmcClientCallIrp(Ctx->SmcClient.DeviceObject,
+                                   Ctx->SmcClient.FileObject,
+                                   &in, &out,
+                                   APPLE_SMC_CLIENT_IOCTL_TIMEOUT_MS);
     if (!NT_SUCCESS(status))
         return status;
 
@@ -620,6 +632,7 @@ SmcsEvalAcpiNtfy(PSMCS_CONTEXT Ctx)
     WDFIOTARGET target;
     ACPI_EVAL_INPUT_BUFFER in;
     WDF_MEMORY_DESCRIPTOR inDesc;
+    WDF_REQUEST_SEND_OPTIONS options;
 
     if (!Ctx->OpRegionRegistered)
         return STATUS_SUCCESS;
@@ -636,8 +649,11 @@ SmcsEvalAcpiNtfy(PSMCS_CONTEXT Ctx)
     in.MethodName[3] = 'Y';
 
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&inDesc, &in, sizeof(in));
+    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(
+        &options, WDF_REL_TIMEOUT_IN_SEC(SMCS_ACPI_EVAL_TIMEOUT_SECONDS));
     return WdfIoTargetSendIoctlSynchronously(target, NULL, IOCTL_ACPI_EVAL_METHOD,
-                                             &inDesc, NULL, NULL, NULL);
+                                             &inDesc, NULL, &options, NULL);
 }
 
 static NTSTATUS
@@ -648,6 +664,7 @@ SmcsEvalAcpiReg(PSMCS_CONTEXT Ctx, ULONG ConnectState)
     PACPI_EVAL_INPUT_BUFFER_COMPLEX in;
     PACPI_METHOD_ARGUMENT arg;
     WDF_MEMORY_DESCRIPTOR inDesc;
+    WDF_REQUEST_SEND_OPTIONS options;
     NTSTATUS status;
 
     target = WdfDeviceGetIoTarget(Ctx->Device);
@@ -672,8 +689,11 @@ SmcsEvalAcpiReg(PSMCS_CONTEXT Ctx, ULONG ConnectState)
     in->Size = (ULONG)((PUCHAR)arg - (PUCHAR)inBuf);
 
     WDF_MEMORY_DESCRIPTOR_INIT_BUFFER(&inDesc, inBuf, in->Size);
+    WDF_REQUEST_SEND_OPTIONS_INIT(&options, WDF_REQUEST_SEND_OPTION_TIMEOUT);
+    WDF_REQUEST_SEND_OPTIONS_SET_TIMEOUT(
+        &options, WDF_REL_TIMEOUT_IN_SEC(SMCS_ACPI_EVAL_TIMEOUT_SECONDS));
     status = WdfIoTargetSendIoctlSynchronously(target, NULL, IOCTL_ACPI_EVAL_METHOD,
-                                               &inDesc, NULL, NULL, NULL);
+                                               &inDesc, NULL, &options, NULL);
     return status;
 }
 
@@ -756,6 +776,9 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
     uint32_t i;
     NTSTATUS st;
 
+    if (SmcsStopping(Ctx))
+        return;
+
     if (!Ctx->SmcClient.Open) {
         st = SmcsLinkOpen(Ctx);
         WdfSpinLockAcquire(Ctx->StateLock);
@@ -770,6 +793,9 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
     for (i = 0; i < APPLE_SMC_TEMP_SENSOR_COUNT; i++) {
         int32_t milliC = 0;
         BOOLEAN valid = FALSE;
+
+        if (SmcsStopping(Ctx))
+            return;
 
         if (!Ctx->TempKeyResolved[i]) {
             uint32_t c;
@@ -796,6 +822,8 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
             }
             if (!Ctx->TempKeyResolved[i]) {
                 for (c = 0; c < SMCS_MAX_FALLBACKS && g_TempSpecs[i].Fallbacks[c] != NULL; c++) {
+                    if (SmcsStopping(Ctx))
+                        return;
                     st = SmcsReadKey(Ctx, g_TempSpecs[i].Fallbacks[c], raw, 4, &len, &sessionUp);
                     if (NT_SUCCESS(st) && len == 4) {
                         uint32_t bits = (uint32_t)raw[0] | ((uint32_t)raw[1] << 8) |
@@ -856,6 +884,9 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
         BOOLEAN haveDie = FALSE;
         int32_t eMilli = 0;
 
+        if (SmcsStopping(Ctx))
+            return;
+
         st = SmcsReadKey(Ctx, "Te04", raw, 4, &len, &sessionUp);
         if (NT_SUCCESS(st) && len == 4) {
             uint32_t bits = (uint32_t)raw[0] | ((uint32_t)raw[1] << 8) |
@@ -893,6 +924,9 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
         int32_t milliVal = 0;
         BOOLEAN valid = FALSE;
 
+        if (SmcsStopping(Ctx))
+            return;
+
         if (!Ctx->ElecKeyResolved[i]) {
             uint32_t c;
             st = SmcsReadKey(Ctx, g_ElecSpecs[i].Key, raw, 4, &len, &sessionUp);
@@ -901,6 +935,8 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
                 Ctx->ElecKeyResolved[i] = TRUE;
             } else {
                 for (c = 0; c < SMCS_MAX_FALLBACKS && g_ElecSpecs[i].Fallbacks[c] != NULL; c++) {
+                    if (SmcsStopping(Ctx))
+                        return;
                     st = SmcsReadKey(Ctx, g_ElecSpecs[i].Fallbacks[c], raw, 4, &len, &sessionUp);
                     if (NT_SUCCESS(st) && len == 4) {
                         RtlCopyMemory(Ctx->ElecKeys[i], g_ElecSpecs[i].Fallbacks[c], 4);
@@ -947,6 +983,8 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
     }
 
     /* Read MSLD (lid switch: 0 = OPEN, != 0 = CLOSED, verified live on J813) */
+    if (SmcsStopping(Ctx))
+        return;
     {
         static const char kMsld[4] = { 'M','S','L','D' };
         st = SmcsReadKey(Ctx, kMsld, raw, 1, &len, &sessionUp);
@@ -961,6 +999,8 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
     }
 
     /* Read bHLD (power/Touch ID button: bit 0 = held) */
+    if (SmcsStopping(Ctx))
+        return;
     {
         static const char kBhld[4] = { 'b','H','L','D' };
         st = SmcsReadKey(Ctx, kBhld, raw, 4, &len, &sessionUp);
@@ -973,6 +1013,9 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
         }
     }
 
+    if (SmcsStopping(Ctx))
+        return;
+
     WdfSpinLockAcquire(Ctx->StateLock);
     Ctx->Snap.PollCount++;
     {
@@ -982,6 +1025,9 @@ SmcsPollOnce(PSMCS_CONTEXT Ctx)
         if (doNotify)
             (VOID)SmcsEvalAcpiNtfy(Ctx);
     }
+
+    if (SmcsStopping(Ctx))
+        return;
 
     /* Push HID Input reports to Windows SensorsHid.dll for active sensors */
     if (Ctx->Vhf != NULL) {
@@ -1193,6 +1239,9 @@ SmcsEvtD0Entry(WDFDEVICE Device, WDF_POWER_DEVICE_STATE PreviousState)
     UNREFERENCED_PARAMETER(PreviousState);
 
     SmcsRegisterOpRegion(ctx);
+
+    /* Clear StopEvent left set by a prior D0Exit before the initial poll. */
+    KeClearEvent(&ctx->StopEvent);
 
     /* Do an initial poll before VHF starts so SensorsHid gets real values immediately */
     SmcsPollOnce(ctx);
