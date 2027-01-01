@@ -402,7 +402,8 @@ class InfParserAndRoleTests(unittest.TestCase):
         mod = load_tool_module()
         expected = {
             "AppleAvd/AppleAvd.inx": ("AppleAvd.cat", ["AppleAvd.sys"], False),
-            "AppleAve/AppleAve.inx": ("AppleAve.cat", ["AppleAve.sys"], False),
+            "AppleAve/AppleAve.inx": (
+                "AppleAve.cat", ["AppleAve.sys", "AuroraVideoEncMft.dll"], False),
             "AppleNvme/AppleNvme.inx": ("AppleNvme.cat", ["AppleNvme.sys"], False),
             "AppleAgxWddm/AppleAgxWddm.inx": (
                 "AppleAgxWddm.cat",
@@ -837,7 +838,7 @@ class QemuBatchScriptAndSecurityTests(unittest.TestCase):
                 inf_name="AppleAve.inf",
                 cdf_name="AppleAve.cdf",
                 catalog_name="AppleAve.cat",
-                members=["AppleAve.sys"],
+                members=["AppleAve.sys", "AuroraVideoEncMft.dll"],
             ),
         ]
 
