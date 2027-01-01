@@ -306,6 +306,7 @@ typedef struct _WIFI_DEVICE {
     volatile LONG Stopping, TxNotify, RxNotify, TxActive, RxActive;
     volatile LONG DisplayOff;
     PVOID DisplayStateHandle;
+    volatile LONG TxBackpressured;
     /* Teardown trail (AppleCentauriWifiStopV1): step codes in order, plus WiFiCx
      * activity seen after Stopping was set. Updated at any IRQL; flushed to the
      * registry only from passive teardown callbacks. */
