@@ -4602,6 +4602,13 @@ typedef struct _AGXW_ADAPTER {
     /* AGXW_HELD_WRITE entries, under FenceDependencyLock (appended at tail;
      * earlier offsets frozen). */
     LIST_ENTRY HeldWriteList;
+    /* Table pages kept per VA range (FAILURE-MODES-keep-table-pages.md):
+     * AgxwKeepTablePages, on unless 0; the tables moved to their range's page;
+     * those left where they were; the kept pages given to another table. */
+    volatile LONG TunableKeepTablePages;
+    volatile LONG KeptTableMoves;
+    volatile LONG KeptTableSkips;
+    volatile LONG KeptTableLosses;
 } AGXW_ADAPTER, *PAGXW_ADAPTER;
 
 /* AgxwLoadTunables runs with a provisional G14 identity. Resolve auto

@@ -486,6 +486,11 @@ VOID AgxwLoadTunables(PAGXW_ADAPTER Adapter)
                                  L"AgxwDirectFlushPolicy", &value);
     (VOID)InterlockedExchange(&Adapter->TunableDirectFlushPolicy,
                               value <= 1u ? (LONG)value : -1);
+    /* See TunableKeepTablePages (AppleAgxWddm.h). */
+    value = 1;
+    (VOID)AgxwReadDriverKeyDword(Adapter->PhysicalDeviceObject,
+                                 L"AgxwKeepTablePages", &value);
+    (VOID)InterlockedExchange(&Adapter->TunableKeepTablePages, (LONG)value);
     value = 0;
     (VOID)AgxwReadDriverKeyDword(Adapter->PhysicalDeviceObject,
                                  L"AgxwMpoAllowFlip", &value);
@@ -1062,6 +1067,10 @@ static VOID AgxwWritePagingEvidenceKey(
         AGXW_EVIDENCE_DWORD(L"AgxwP8TwinZeroLevel", PagingTwinReuseZeroedLevel);
         AGXW_EVIDENCE_DWORD(L"AgxwP8CopyMarked", PagingCopyMarkedTwins);
         AGXW_EVIDENCE_DWORD(L"AgxwP8CopyRebuildInvalid", PagingCopyRebuildInvalidated);
+        AGXW_EVIDENCE_DWORD(L"AgxwKeepTablePagesInUse", TunableKeepTablePages);
+        AGXW_EVIDENCE_DWORD(L"AgxwKeptTableMoves", KeptTableMoves);
+        AGXW_EVIDENCE_DWORD(L"AgxwKeptTableSkips", KeptTableSkips);
+        AGXW_EVIDENCE_DWORD(L"AgxwKeptTableLosses", KeptTableLosses);
         AGXW_EVIDENCE_DWORD(L"AgxwP8GpuOffs", PagingGpuOffs);
         AGXW_EVIDENCE_DWORD(L"AgxwP8GpuOffFailures", PagingGpuOffFailures);
         AGXW_EVIDENCE_DWORD(L"AgxwP8OpVirtTransfer", VaDiagOpVirtualTransferCount);

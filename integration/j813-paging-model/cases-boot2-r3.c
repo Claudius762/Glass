@@ -521,6 +521,102 @@ static void r3_release_anomaly(void)
           (long)A.PagingSystemNotEstablished);
 }
 
+static void r3_keep_table_live_slot(void)
+{
+    PAGXW_PAGE_TABLE_SHADOW dt, lt1, lt2;
+    uint64_t kept_pa, mine_pa;
+    NTSTATUS s[6];
+    LONG moves_before, skips_before, flushes_before;
+    unsigned asid_flushes_before;
+    uint64_t pte1 = UINT64_C(0x11110000) | 0x3u;
+    uint64_t pte2 = UINT64_C(0x22220000) | 0x3u;
+    DXGK_PTE zero;
+
+    memset(&zero, 0, sizeof(zero));
+
+    /* Live replacement of a valid L1 slot without intervening invalidation
+     * must NOT swap tables in place: doing so corrupts live walks before TLBI
+     * and keeps old_hw == new_hw, silently omitting TLBI (Rule R1). */
+    begin("B", "b2_r3_keep_table_live_slot_no_swap");
+    b2_world();
+    A.TunableKeepTablePages = 1;
+    s[0] = r3_table(1, vidmm_table_page3, U_DIR_PA, &proc, 0);
+    s[1] = r3_table(0, vidmm_table_page, U_LEAF_PA, &proc, U_LEAF_VA);
+    s[2] = r3_table(0, u_page5, U_P5_PA, &proc, U_LEAF_VA);
+    dt = twin_of(U_DIR_PA, &proc);
+    lt1 = twin_of(U_LEAF_PA, &proc);
+    lt2 = twin_of(U_P5_PA, &proc);
+    if (lt1 != NULL) twin_set(lt1, 0, pte1);
+    if (lt2 != NULL) twin_set(lt2, 0, pte2);
+    memset(u_ptes, 0, sizeof(u_ptes));
+    u_ptes[0] = table_pte(0, U_LEAF_PA);
+    s[3] = vidmm_update(1, 0x0u, 3u, 1u, U_LEAF_VA, NULL, &proc, vidmm_table_page3, 0);
+    kept_pa = lt1 != NULL ? (uint64_t)lt1->HardwarePhysicalAddress.QuadPart : 0u;
+    mine_pa = lt2 != NULL ? (uint64_t)lt2->HardwarePhysicalAddress.QuadPart : 0u;
+    /* Make proc walked so PagingChangeEndLocked records a flush on real change. */
+    model.g17_published_process = &proc;
+    moves_before = A.KeptTableMoves;
+    skips_before = A.KeptTableSkips;
+    flushes_before = A.PagingChangeFlushes;
+    asid_flushes_before = model.g17_asid_flushes;
+    /* Direct live replacement: dt[3] still validly names lt1 (kept_pa). */
+    memset(u_ptes, 0, sizeof(u_ptes));
+    u_ptes[0] = table_pte(0, U_P5_PA);
+    s[4] = vidmm_update(1, 0x0u, 3u, 1u, U_LEAF_VA, NULL, &proc, vidmm_table_page3, 0);
+    CHECK(all_success(s, 5) && dt != NULL && lt1 != NULL && lt2 != NULL &&
+              kept_pa != 0u && mine_pa != 0u && kept_pa != mine_pa &&
+              A.KeptTableMoves == moves_before && A.KeptTableSkips == skips_before + 1 &&
+              (uint64_t)lt1->HardwarePhysicalAddress.QuadPart == kept_pa &&
+              (uint64_t)lt2->HardwarePhysicalAddress.QuadPart == mine_pa &&
+              twin_get(lt1, 0) == pte1 && twin_get(lt2, 0) == pte2 &&
+              table_entry_names(twin_get(dt, 3), mine_pa) &&
+              (A.PagingChangeFlushes > flushes_before || model.g17_asid_flushes > asid_flushes_before),
+          "live L1 slot replacement skips in-place swap, preserves old page, changes slot, and flushes TLB "
+          "(moves %ld->%ld, skips %ld->%ld, flushes %ld->%ld, asid %u->%u, dt[3]=0x%llx kept=0x%llx mine=0x%llx)",
+          (long)moves_before, (long)A.KeptTableMoves, (long)skips_before, (long)A.KeptTableSkips,
+          (long)flushes_before, (long)A.PagingChangeFlushes, asid_flushes_before, model.g17_asid_flushes,
+          dt ? (unsigned long long)twin_get(dt, 3) : 0ull,
+          (unsigned long long)kept_pa, (unsigned long long)mine_pa);
+
+    /* Positive K1 control: invalidate dt[3] first so neither kept_pa nor
+     * mine_pa is named by any valid entry, then remap dt[3] to lt2. Now
+     * lt2 cleanly moves onto the range's kept page kept_pa. */
+    begin("B", "b2_r3_keep_table_after_invalidate");
+    b2_world();
+    A.TunableKeepTablePages = 1;
+    s[0] = r3_table(1, vidmm_table_page3, U_DIR_PA, &proc, 0);
+    s[1] = r3_table(0, vidmm_table_page, U_LEAF_PA, &proc, U_LEAF_VA);
+    s[2] = r3_table(0, u_page5, U_P5_PA, &proc, U_LEAF_VA);
+    dt = twin_of(U_DIR_PA, &proc);
+    lt1 = twin_of(U_LEAF_PA, &proc);
+    lt2 = twin_of(U_P5_PA, &proc);
+    if (lt1 != NULL) twin_set(lt1, 0, pte1);
+    if (lt2 != NULL) twin_set(lt2, 0, pte2);
+    memset(u_ptes, 0, sizeof(u_ptes));
+    u_ptes[0] = table_pte(0, U_LEAF_PA);
+    s[3] = vidmm_update(1, 0x0u, 3u, 1u, U_LEAF_VA, NULL, &proc, vidmm_table_page3, 0);
+    kept_pa = lt1 != NULL ? (uint64_t)lt1->HardwarePhysicalAddress.QuadPart : 0u;
+    memset(u_ptes, 0, sizeof(u_ptes));
+    u_ptes[0] = zero;
+    s[4] = vidmm_update(1, 0x0u, 3u, 1u, U_LEAF_VA, NULL, &proc, vidmm_table_page3, 0);
+    moves_before = A.KeptTableMoves;
+    memset(u_ptes, 0, sizeof(u_ptes));
+    u_ptes[0] = table_pte(0, U_P5_PA);
+    s[5] = vidmm_update(1, 0x0u, 3u, 1u, U_LEAF_VA, NULL, &proc, vidmm_table_page3, 0);
+    CHECK(all_success(s, 6) && dt != NULL && lt2 != NULL && kept_pa != 0u &&
+              A.KeptTableMoves == moves_before + 1 &&
+              (uint64_t)lt2->HardwarePhysicalAddress.QuadPart == kept_pa &&
+              twin_get(lt2, 0) == pte2 &&
+              table_entry_names(twin_get(dt, 3), kept_pa),
+          "after invalidating L1 slot, remapping moves new table onto the range's kept page "
+          "(moves %ld->%ld, lt2_pa=0x%llx kept=0x%llx, dt[3]=0x%llx, lt2[0]=0x%llx)",
+          (long)moves_before, (long)A.KeptTableMoves,
+          lt2 ? (unsigned long long)lt2->HardwarePhysicalAddress.QuadPart : 0ull,
+          (unsigned long long)kept_pa,
+          dt ? (unsigned long long)twin_get(dt, 3) : 0ull,
+          lt2 ? (unsigned long long)twin_get(lt2, 0) : 0ull);
+}
+
 static void cases_boot2_r3(void)
 {
     r3_release_anomaly();
@@ -528,4 +624,5 @@ static void cases_boot2_r3(void)
     r3_m1_inflight_off();
     r3_controls();
     r3_red();
+    r3_keep_table_live_slot();
 }

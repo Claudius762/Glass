@@ -502,6 +502,165 @@ static PAGXW_PAGE_TABLE_SHADOW AgxwTwinAtHardwareLocked(PAGXW_ADAPTER Adapter, u
     return NULL;
 }
 
+/* The table page of a VA range stays the same (FAILURE-MODES-keep-table-pages.md).
+ * TRUE when any valid entry of a live twin names FrameA or FrameB (K1).
+ * DeviceLock held. */
+static BOOLEAN AgxwTableFramesNamedLocked(
+    PAGXW_ADAPTER Adapter, uint64_t FrameA, uint64_t FrameB)
+{
+    const uint64_t bloom = AgxwFrameBloomBit(FrameA) | AgxwFrameBloomBit(FrameB);
+    ULONG index;
+
+    for (index = 0u; index < Adapter->PageTableShadowCapacity; index++) {
+        PAGXW_PAGE_TABLE_SHADOW shadow = &Adapter->PageTableShadows[index];
+        const volatile LONG64 *entries;
+        ULONG entry;
+
+        /* The summary's use, as in AgxwTwinFramesUnnameLocked. */
+        if (!shadow->InUse || shadow->HardwareCpuAddress == NULL ||
+            (shadow->LeafSummaryValid && shadow->TableLevel == 0u &&
+             (shadow->TableUnit == 1u || shadow->TableUnit == 2u) &&
+             (shadow->LeafFrameBloom & bloom) == 0u))
+            continue;
+        entries = (const volatile LONG64 *)shadow->HardwareCpuAddress;
+        for (entry = 0u; entry < (ULONG)(AGXW_PAGE_SIZE / sizeof(uint64_t)); entry++) {
+            const uint64_t value = (uint64_t)entries[entry];
+
+            if ((value & NTASI_AGX_UAT_PTE_VALID) != 0u &&
+                (AgxwUatEntryFrame(value) == FrameA || AgxwUatEntryFrame(value) == FrameB))
+                return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/* K2, K3: a table of Process that may change its page while Written is being
+ * written. DeviceLock held. */
+static BOOLEAN AgxwTableMayMoveLocked(
+    PAGXW_ADAPTER Adapter, HANDLE Process, const AGXW_PAGE_TABLE_SHADOW *Written,
+    PAGXW_PAGE_TABLE_SHADOW Table)
+{
+    return Table != NULL && Table != Written && AgxwPageTableShadowLiveValid(Table) &&
+                   Table->OwnerProcess == Process && !AgxwTwinIsRootLocked(Adapter, Table)
+               ? TRUE
+               : FALSE;
+}
+
+/* Exchange the pages of Table and of To: To's own table, if it has one, gets
+ * Table's page (K4, K6). DeviceLock held. */
+static VOID AgxwTablePagesSwapLocked(
+    PAGXW_ADAPTER Adapter, PAGXW_PAGE_TABLE_SHADOW Table, PAGXW_PAGE_TABLE_TWIN_RECORD To)
+{
+    PAGXW_PAGE_TABLE_TWIN_RECORD from = (PAGXW_PAGE_TABLE_TWIN_RECORD)Table->TwinRecord;
+    PAGXW_PAGE_TABLE_SHADOW other = To->OwnerShadow;
+    volatile LONG64 *to_entries = (volatile LONG64 *)To->CpuAddress;
+    volatile LONG64 *from_entries = (volatile LONG64 *)from->CpuAddress;
+    ULONG index;
+
+    for (index = 0u; index < (ULONG)(AGXW_PAGE_SIZE / sizeof(uint64_t)); index++) {
+        const LONG64 value = other != NULL ? to_entries[index] : 0;
+
+        to_entries[index] = from_entries[index];
+        from_entries[index] = value;
+    }
+    if (AgxwNeedsUatTableClean(Adapter)) {
+        AgxwCleanDcachePoc(To->CpuAddress, (SIZE_T)AGXW_PAGE_SIZE);
+        AgxwCleanDcachePoc(from->CpuAddress, (SIZE_T)AGXW_PAGE_SIZE);
+    }
+    KeMemoryBarrier();
+    from->State = To->State;
+    from->OwnerShadow = other;
+    if (other != NULL) {
+        other->TwinRecord = from;
+        other->HardwareCpuAddress = from->CpuAddress;
+        other->HardwarePhysicalAddress = from->PhysicalAddress;
+    }
+    To->State = AGXW_PAGE_TABLE_TWIN_LIVE;
+    To->OwnerShadow = Table;
+    Table->TwinRecord = To;
+    Table->HardwareCpuAddress = To->CpuAddress;
+    Table->HardwarePhysicalAddress = To->PhysicalAddress;
+}
+
+/* Staged[0] is about to be written to Written's entry at Level (1 or 2)
+ * for Va. Afterwards it names the page kept for that range, and that page holds
+ * the table; the other Count - 1 entries still to be written follow a table that
+ * moved (K5). DeviceLock held, no transaction open. */
+static VOID AgxwKeepTablePageLocked(
+    PAGXW_ADAPTER Adapter, HANDLE Process, const AGXW_PAGE_TABLE_SHADOW *Written, ULONG Level,
+    uint64_t Va, uint64_t *Staged, ULONG Count)
+{
+    const uint64_t range = Va | Level; /* K7; Va is aligned to the range */
+    PAGXW_PAGE_TABLE_TWIN_RECORD records =
+        (PAGXW_PAGE_TABLE_TWIN_RECORD)Adapter->PageTableTwinReserveRecords;
+    PAGXW_PAGE_TABLE_TWIN_RECORD mine;
+    PAGXW_PAGE_TABLE_TWIN_RECORD kept = NULL;
+    PAGXW_PAGE_TABLE_TWIN_RECORD unused = NULL;
+    PAGXW_PAGE_TABLE_SHADOW table;
+    uint64_t mine_physical;
+    uint64_t kept_physical;
+    UINT level;
+    ULONG index;
+
+    if (!AgxwKeepTablePagesOn(Adapter) || Process == NULL || records == NULL ||
+        (Staged[0] & NTASI_AGX_UAT_PTE_VALID) == 0u)
+        return;
+    table = AgxwTwinAtHardwareLocked(
+        Adapter, AgxwUatEntryFrame(Staged[0]) << NTASI_AGX_UAT_PAGE_BITS);
+    if (!AgxwTableMayMoveLocked(Adapter, Process, Written, table) ||
+        !AgxwTwinLevelLocked(table, &level) || level + 1u != Level)
+        goto skip;
+    mine = (PAGXW_PAGE_TABLE_TWIN_RECORD)table->TwinRecord;
+    if (mine->KeptProcess == Process && mine->KeptRange == range)
+        return;
+    for (index = 0u; index < Adapter->PageTableTwinReserveCapacity; index++) {
+        if (records[index].KeptProcess == Process && records[index].KeptRange == range) {
+            kept = &records[index];
+            break;
+        }
+        if (unused == NULL && records[index].KeptProcess == NULL &&
+            records[index].State == AGXW_PAGE_TABLE_TWIN_FREE)
+            unused = &records[index];
+    }
+    if (kept == NULL) {
+        /* The range's first table: keep its page, or an unused one if its
+         * page is another range's. */
+        kept = mine->KeptProcess == NULL ? mine : unused;
+        if (kept == NULL)
+            goto skip;
+    }
+    if (kept != mine) {
+        if (kept->State != AGXW_PAGE_TABLE_TWIN_FREE &&
+            !AgxwTableMayMoveLocked(Adapter, Process, Written, kept->OwnerShadow))
+            goto skip;
+        mine_physical = (uint64_t)mine->PhysicalAddress.QuadPart;
+        kept_physical = (uint64_t)kept->PhysicalAddress.QuadPart;
+        if (AgxwTableFramesNamedLocked(
+                Adapter, mine_physical >> NTASI_AGX_UAT_PAGE_BITS,
+                kept_physical >> NTASI_AGX_UAT_PAGE_BITS))
+            goto skip;
+        AgxwTablePagesSwapLocked(Adapter, table, kept);
+        for (index = 0u; index < Count; index++) {
+            const uint64_t physical = AgxwUatEntryFrame(Staged[index]) << NTASI_AGX_UAT_PAGE_BITS;
+
+            if ((Staged[index] & NTASI_AGX_UAT_PTE_VALID) == 0u ||
+                (physical != mine_physical && physical != kept_physical))
+                continue;
+            Staged[index] = (Staged[index] & ~(uint64_t)NTASI_AGX_UAT_OFFSET_MASK) |
+                            (physical == mine_physical ? kept_physical : mine_physical);
+        }
+        (VOID)InterlockedIncrement(&Adapter->KeptTableMoves);
+        (VOID)InterlockedOr(&Adapter->PagingEvidencePending, AGXW_PAGING_EVIDENCE_CENSUS);
+    }
+    kept->KeptProcess = Process;
+    kept->KeptRange = range;
+    return;
+
+skip:
+    (VOID)InterlockedIncrement(&Adapter->KeptTableSkips);
+    (VOID)InterlockedOr(&Adapter->PagingEvidencePending, AGXW_PAGING_EVIDENCE_CENSUS);
+}
+
 /* Boot 2 (C2 round 3, rule C's census): the aperture page an unresolved
  * TABLE pointer names is bound to a twin of a process other than Process.
  * For the count only. DeviceLock held. */
@@ -2458,6 +2617,16 @@ static NTSTATUS AgxwUpdatePageTable(
             BOOLEAN old_valid;
             BOOLEAN new_valid_entry;
 
+            if (Update->PageTableLevel == 1u || Update->PageTableLevel == 2u) {
+                const uint64_t coverage =
+                    (uint64_t)NTASI_AGX_UAT_PAGE_SIZE << (11u * Update->PageTableLevel);
+
+                AgxwKeepTablePageLocked(
+                    Adapter, Update->hProcess, table_shadow, (ULONG)Update->PageTableLevel,
+                    ((uint64_t)Update->FirstPteVirtualAddress & ~(coverage - 1u)) +
+                        index * coverage,
+                    &staged[index], output_count - index);
+            }
             canonical_destination[index] = (LONG64)staged[index];
             if (index - g17_skip_first < g17_skip_count) {
                 if ((staged[index] & NTASI_AGX_UAT_PTE_VALID) != 0u)
