@@ -233,9 +233,11 @@ typedef struct _SCALER_DRIVER {
     KEVENT Freed;               /* the engine, or a decision to wait no longer */
     BOOLEAN Busy;
     BOOLEAN Suspended;
+    BOOLEAN DisplayOff;
     BOOLEAN Broken;             /* did not go off: its memory is lost, and no more jobs */
 
     CODEC_SLEEP Sleep;
+    PVOID DisplayPower;
     volatile LONG64 Handles;    /* ever opened */
     volatile LONG Open;
     SCALER_INFO Info;
@@ -431,10 +433,11 @@ static NTSTATUS DomainsOff(void)
 
 static NTSTATUS DomainsOn(void)
 {
+    const LONGLONG Delta = KeQueryPerformanceCounter(NULL).QuadPart - g_Scaler.OffSince;
+    const LONGLONG MinTicks = (SCALER_OFF_MICROSECONDS * g_Scaler.Clock.Frequency + 999999ll) / 1000000ll;
     NTSTATUS Status;
 
-    if ((KeQueryPerformanceCounter(NULL).QuadPart - g_Scaler.OffSince) * 1000000ll <
-        SCALER_OFF_MICROSECONDS * g_Scaler.Clock.Frequency) {
+    if (Delta < MinTicks) {
         CodecSleep(SCALER_OFF_MICROSECONDS);
     }
     Status = CodecPowerSet(&g_Scaler.Block, APPLE_PMGR_PS_ACTIVE);
@@ -579,20 +582,32 @@ static BOOLEAN EngineTryTake(void)
 
 static void EngineGive(void)
 {
-    ExAcquireFastMutex(&g_Scaler.Lock);
-    g_Scaler.Busy = FALSE;
-    ExReleaseFastMutex(&g_Scaler.Lock);
-    KeSetEvent(&g_Scaler.Freed, IO_NO_INCREMENT, FALSE);
-    KeLeaveCriticalRegion();
+    for (;;) {
+        BOOLEAN TurnOff;
+
+        ExAcquireFastMutex(&g_Scaler.Lock);
+        TurnOff = g_Scaler.DisplayOff && g_Scaler.On;
+        if (!TurnOff) {
+            g_Scaler.Busy = FALSE;
+        }
+        ExReleaseFastMutex(&g_Scaler.Lock);
+        if (!TurnOff) {
+            KeSetEvent(&g_Scaler.Freed, IO_NO_INCREMENT, FALSE);
+            KeLeaveCriticalRegion();
+            return;
+        }
+        EngineOff(FALSE);
+    }
 }
 
 static NTSTATUS EngineTake(void)
 {
-    LARGE_INTEGER Limit;
+    const ULONGLONG Deadline = KeQueryInterruptTime() + 10000000ull * SCALER_WAIT_SECONDS;
 
-    Limit.QuadPart = -10000000ll * SCALER_WAIT_SECONDS;
     for (;;) {
         NTSTATUS Status = STATUS_SUCCESS;
+        LARGE_INTEGER Limit;
+        ULONGLONG Now;
 
         ExAcquireFastMutex(&g_Scaler.Lock);
         if (g_Scaler.Suspended) {
@@ -611,6 +626,11 @@ static NTSTATUS EngineTake(void)
             KeSetEvent(&g_Scaler.Freed, IO_NO_INCREMENT, FALSE);        /* the same answer for the next one */
             return Status;
         }
+        Now = KeQueryInterruptTime();
+        if (Now >= Deadline) {
+            return STATUS_DEVICE_BUSY;
+        }
+        Limit.QuadPart = -(LONGLONG)(Deadline - Now);
         Status = KeWaitForSingleObject(&g_Scaler.Freed, UserRequest, UserMode, FALSE, &Limit);
         if (Status == STATUS_TIMEOUT) {
             return STATUS_DEVICE_BUSY;
@@ -673,6 +693,9 @@ static NTSTATUS Run(const SCALER_REQUEST *Request, const SCALER_JOB *Job, const 
     CodecMemorySync(&g_Scaler.Source, 0u, Source->Bytes);
 
     g_Scaler.Number = (g_Scaler.Number + 1u) & SCALER_NUMBER_MASK;
+    if (g_Scaler.Number == 0u) {
+        g_Scaler.Number = 1u;
+    }
     RtlZeroMemory(&Places, sizeof(Places));
     Places.Lines = g_Scaler.Lines.Device;
     Places.Number = g_Scaler.Number;
@@ -831,21 +854,69 @@ static NTSTATUS DispatchControl(PDEVICE_OBJECT Device, PIRP Irp)
 
 /* --------------------------------------------------- sleep and loading */
 
+/* {6fe69556-704a-47a0-8f24-c28d936fda47} GUID_CONSOLE_DISPLAY_STATE */
+static const GUID kConsoleDisplayStateGuid = {
+    0x6fe69556u, 0x704au, 0x47a0u,
+    { 0x8fu, 0x24u, 0xc2u, 0x8du, 0x93u, 0x6fu, 0xdau, 0x47u }
+};
+
+/* Modern Standby (S0ix): power off MSR + MSR_ASE_CORE on display off even while handles stay open. */
+static NTSTATUS DisplayStateChanged(
+    _In_ LPCGUID SettingGuid,
+    _In_reads_bytes_(ValueLength) PVOID Value,
+    _In_ ULONG ValueLength,
+    _Inout_opt_ PVOID Context
+    )
+{
+    BOOLEAN Off, Taken = FALSE;
+
+    UNREFERENCED_PARAMETER(Context);
+    if (SettingGuid == NULL || Value == NULL || ValueLength < sizeof(ULONG) ||
+        !RtlEqualMemory(SettingGuid, &kConsoleDisplayStateGuid, sizeof(GUID))) {
+        return STATUS_SUCCESS;
+    }
+    Off = *(const ULONG *)Value == 0u;
+    ExAcquireFastMutex(&g_Scaler.Lock);
+    g_Scaler.DisplayOff = Off;
+    if (Off && !g_Scaler.Busy) {
+        g_Scaler.Busy = TRUE;
+        KeEnterCriticalRegion();
+        Taken = TRUE;
+    }
+    ExReleaseFastMutex(&g_Scaler.Lock);
+    if (Taken) {
+        if (g_Scaler.On) {
+            EngineOff(FALSE);
+        }
+        EngineGive();
+    }
+    return STATUS_SUCCESS;
+}
+
 /* No new jobs before sleep; the running one finishes, then the engine goes off. The next job starts it again. */
 static void SleepChanged(BOOLEAN Sleeping)
 {
-    uint32_t i;
+    LARGE_INTEGER Freq, Start;
+    LONGLONG Limit;
 
     ExAcquireFastMutex(&g_Scaler.Lock);
     g_Scaler.Suspended = Sleeping;
     ExReleaseFastMutex(&g_Scaler.Lock);
     KeSetEvent(&g_Scaler.Freed, IO_NO_INCREMENT, FALSE);
-    for (i = 0; Sleeping && i < 5000u; i++) {
+    if (!Sleeping) {
+        return;
+    }
+    Start = KeQueryPerformanceCounter(&Freq);
+    Limit = Freq.QuadPart * SCALER_WAIT_SECONDS;
+    for (;;) {
         if (EngineTryTake()) {
             if (g_Scaler.On) {
                 EngineOff(FALSE);
             }
             EngineGive();
+            return;
+        }
+        if ((KeQueryPerformanceCounter(NULL).QuadPart - Start.QuadPart) >= Limit) {
             return;
         }
         CodecSleep(1000u);
@@ -931,6 +1002,10 @@ static void Destroy(void)
 static VOID Unload(PDRIVER_OBJECT Driver)
 {
     UNREFERENCED_PARAMETER(Driver);
+    if (g_Scaler.DisplayPower != NULL) {
+        (void)PoUnregisterPowerSettingCallback(g_Scaler.DisplayPower);
+        g_Scaler.DisplayPower = NULL;
+    }
     CodecSleepUnregister(&g_Scaler.Sleep);
     CodecDeviceDelete(APPLE_SCALER_LINK_NAME, g_Scaler.Device);
     Destroy();
@@ -944,6 +1019,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(RegistryPath);
+    ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
     RtlZeroMemory(&g_Scaler, sizeof(g_Scaler));
     ExInitializeFastMutex(&g_Scaler.Lock);
     KeInitializeEvent(&g_Scaler.Freed, SynchronizationEvent, FALSE);
@@ -988,6 +1064,15 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
     if (!NT_SUCCESS(Status)) {
         Unload(Driver);
         return Status;
+    }
+    {
+        NTSTATUS DisplayStatus = PoRegisterPowerSettingCallback(
+            g_Scaler.Device, &kConsoleDisplayStateGuid, DisplayStateChanged, NULL, &g_Scaler.DisplayPower);
+        if (!NT_SUCCESS(DisplayStatus)) {
+            g_Scaler.DisplayPower = NULL;
+            DbgPrintEx(DPFLTR_IHVDRIVER_ID, DPFLTR_WARNING_LEVEL,
+                       "AppleScaler: display state callback failed: %08x\n", (unsigned)DisplayStatus);
+        }
     }
     g_Scaler.Device->Flags &= ~DO_DEVICE_INITIALIZING;
     return STATUS_SUCCESS;
