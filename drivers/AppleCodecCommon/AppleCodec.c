@@ -5,13 +5,14 @@
 #include <wdmsec.h>
 #include <intrin.h>
 
-#include "AppleAdtCore.h"
+#include "AppleAdtWin.h"
 #include "AppleDartCore.h"
 #include "ApplePmgrCore.h"
 
 #define CODEC_GROW_BYTES        (1024u * 1024u)
 #define CODEC_SPIN_MICROSECONDS 100u
 #define CODEC_DART_MAX_BYTES    0x100000u
+#define CODEC_PMGR_BUSY         (1u << 11)
 
 #ifndef PO_CB_SYSTEM_STATE_LOCK
 #define PO_CB_SYSTEM_STATE_LOCK 3
@@ -97,18 +98,7 @@ void CodecClockPause(const CODEC_CLOCK *Clock)
 
 uint32_t CodecChipId(void)
 {
-    PHYSICAL_ADDRESS Physical;
-    const uint8_t *Tree;
-    uint32_t ChipId;
-
-    Physical.QuadPart = (LONGLONG)APPLE_ADT_AURA_EL2_PA;
-    Tree = (const uint8_t *)MmMapIoSpaceEx(Physical, APPLE_ADT_PROBE_BYTES, PAGE_READONLY);
-    if (Tree == NULL) {
-        return 0u;
-    }
-    ChipId = AppleAdtDetectChipId(Tree, APPLE_ADT_PROBE_BYTES);
-    MmUnmapIoSpace((PVOID)(ULONG_PTR)Tree, APPLE_ADT_PROBE_BYTES);
-    return ChipId;
+    return AppleAdtWinDetectChipId();
 }
 
 PUCHAR CodecMap(uint64_t Address, SIZE_T Bytes)
@@ -124,23 +114,24 @@ PUCHAR CodecMap(uint64_t Address, SIZE_T Bytes)
 
 NTSTATUS CodecPlaceFind(const char *Engine, const char *Dart, CODEC_TREE_NODE *Node, CODEC_PLACE *Place)
 {
-    const uint32_t Bytes = AppleAdtMapBytesForChip(CodecChipId());
-    PHYSICAL_ADDRESS Physical;
+    const uint32_t ChipId = AppleAdtWinDetectChipId();
+    APPLE_ADT_WIN_MAP Map;
     CODEC_TREE_NODE DartNode;
-    const uint8_t *Tree;
     uint64_t Power, Second = 0ull;
     NTSTATUS Status = STATUS_DEVICE_CONFIGURATION_ERROR;
 
     RtlZeroMemory(Place, sizeof(*Place));
-    Physical.QuadPart = (LONGLONG)APPLE_ADT_AURA_EL2_PA;
-    Tree = (const uint8_t *)MmMapIoSpaceEx(Physical, Bytes, PAGE_READONLY);
-    if (Tree == NULL) {
+    if (ChipId == 0u) {
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (!AppleAdtWinMapForChip(ChipId, &Map)) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    if (CodecTreeNode(Tree, Bytes, Engine, Node) && CodecTreeNode(Tree, Bytes, Dart, &DartNode) && Node->Gates != 0u) {
-        Power = CodecTreePower(Tree, Bytes, Node->Gate[0]);
+    if (CodecTreeNode(Map.Bytes, Map.Size, Engine, Node) &&
+        CodecTreeNode(Map.Bytes, Map.Size, Dart, &DartNode) && Node->Gates != 0u) {
+        Power = CodecTreePower(Map.Bytes, Map.Size, Node->Gate[0]);
         if (Node->Gates > 1u) {
-            Second = CodecTreePower(Tree, Bytes, Node->Gate[1]);
+            Second = CodecTreePower(Map.Bytes, Map.Size, Node->Gate[1]);
         }
         Place->Power = Power & ~(uint64_t)(PAGE_SIZE - 1u);
         Place->PowerOffset = (uint32_t)(Power - Place->Power);
@@ -149,13 +140,17 @@ NTSTATUS CodecPlaceFind(const char *Engine, const char *Dart, CODEC_TREE_NODE *N
         }
         Place->Dart = DartNode.Address[0];
         Place->DartBytes = (uint32_t)DartNode.Bytes[0];
-        /* What this file touches of a DART ends below 0x4000. */
+        /*
+         * Base DART control/root registers fit within CODEC_PAGE_BYTES (0x4000);
+         * v2.2+ fault registers at +0x4000/+0x8000 are bounds-checked against
+         * DartBytes before access in CodecStreamFault.
+         */
         if (Power != 0ull && Place->Dart != 0ull && DartNode.Bytes[0] >= CODEC_PAGE_BYTES &&
             DartNode.Bytes[0] <= CODEC_DART_MAX_BYTES) {
             Status = STATUS_SUCCESS;
         }
     }
-    MmUnmapIoSpace((PVOID)(ULONG_PTR)Tree, Bytes);
+    AppleAdtWinUnmap(&Map);
     return Status;
 }
 
@@ -179,14 +174,29 @@ NTSTATUS CodecPowerSet(CODEC_BLOCK *Block, uint32_t State)
 NTSTATUS CodecPowerReset(CODEC_BLOCK *Block)
 {
     const uint32_t Before = CodecRead(Block->Power, Block->PowerOffset) &
-                            ~(APPLE_PMGR_WAS_CLKGATED | APPLE_PMGR_WAS_PWRGATED);
+                            ~(APPLE_PMGR_WAS_CLKGATED | APPLE_PMGR_WAS_PWRGATED |
+                              CODEC_PMGR_BUSY | APPLE_PMGR_DEV_DISABLE | APPLE_PMGR_RESET);
+    BOOLEAN Quiesced = FALSE;
+    uint32_t i;
 
-    CodecWrite(Block->Power, Block->PowerOffset, Before | APPLE_PMGR_DEV_DISABLE);  /* no new traffic */
-    KeStallExecutionProcessor(10);
-    CodecWrite(Block->Power, Block->PowerOffset, Before | APPLE_PMGR_DEV_DISABLE | APPLE_PMGR_RESET);
-    KeStallExecutionProcessor(10);
+    /* Quiesce via DEV_DISABLE alone and wait for !BUSY before asserting RESET. */
     CodecWrite(Block->Power, Block->PowerOffset, Before | APPLE_PMGR_DEV_DISABLE);
+    for (i = 0; i < APPLE_PMGR_POLL_TIMEOUT; i++) {
+        if ((CodecRead(Block->Power, Block->PowerOffset) & CODEC_PMGR_BUSY) == 0u) {
+            Quiesced = TRUE;
+            break;
+        }
+        KeStallExecutionProcessor(1);
+    }
+    if (!Quiesced) {
+        return STATUS_IO_TIMEOUT;
+    }
+    CodecWrite(Block->Power, Block->PowerOffset, Before | APPLE_PMGR_DEV_DISABLE | APPLE_PMGR_RESET);
+    KeStallExecutionProcessor(50);
+    CodecWrite(Block->Power, Block->PowerOffset, Before | APPLE_PMGR_DEV_DISABLE);
+    KeStallExecutionProcessor(20);
     CodecWrite(Block->Power, Block->PowerOffset, Before);
+    KeStallExecutionProcessor(20);
     return CodecPowerSet(Block, APPLE_PMGR_PS_ACTIVE);
 }
 
@@ -252,8 +262,8 @@ void CodecDartStop(CODEC_BLOCK *Block, uint32_t Mask)
     uint32_t i;
 
     CodecWrite(Block->Dart, DART_STREAM_DISABLE, Mask);
-    for (i = 0; Mask >> i != 0u; i++) {
-        if ((Mask >> i & 1u) != 0u) {
+    for (i = 0; i < 32u && (Mask >> i) != 0u; i++) {
+        if (((Mask >> i) & 1u) != 0u) {
             CodecWrite(Block->Dart, DART_CONTROL(i), 0u);
             CodecWrite(Block->Dart, DART_ROOT(i), 0u);
         }
@@ -271,10 +281,15 @@ uint32_t CodecStreamFault(const CODEC_STREAM *Stream)
     CODEC_BLOCK *Block = Stream->Block;
     uint32_t Fault;
 
+    if (Block->DartVersion < 0x202u || Stream->Number >= 32u ||
+        DART_FAULT_INFO(Stream->Number) + 4u > Block->DartBytes) {
+        return 0u;
+    }
     if ((CodecRead(Block->Dart, DART_FAULTS) & (1u << Stream->Number)) == 0u) {
         return 0u;
     }
     Fault = CodecRead(Block->Dart, DART_FAULT_INFO(Stream->Number));
+    CodecWrite(Block->Dart, DART_FAULT_INFO(Stream->Number), Fault);
     CodecWrite(Block->Dart, DART_FAULTS, 1u << Stream->Number);
     DartUnlock(Block);
     return Fault;
@@ -566,8 +581,8 @@ NTSTATUS CodecDeviceCreate(PDRIVER_OBJECT Driver, PCWSTR Name, PCWSTR Link, ULON
 
     RtlInitUnicodeString(&NameString, Name);
     RtlInitUnicodeString(&LinkString, Link);
-    /* System, administrators, users, and apps that run in a sandbox. */
-    RtlInitUnicodeString(&Access, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)");
+    /* System, administrators, users, AppContainer, and LPAC sandboxed apps. */
+    RtlInitUnicodeString(&Access, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GA;;;S-1-15-2-2)");
     Status = IoCreateDeviceSecure(Driver, 0u, &NameString, Type, FILE_DEVICE_SECURE_OPEN, FALSE, &Access, Class,
                                   Device);
     if (!NT_SUCCESS(Status)) {
