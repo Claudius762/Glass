@@ -15,10 +15,13 @@ typedef struct { int unused; } *WDFWAITLOCK, *WDFWORKITEM;
 typedef struct {
     struct { struct { enum cen_phase phase; int error; } Core; int OwnerHeld, Closing; } Provider;
     struct { unsigned clamped, link_up; } Pcie;
-    int Device, Closing, ResourcesHeld, Suspended, WarmSuspended, StandbyClamped;
+    int Device, ResourcesHeld, Suspended, WarmSuspended, StandbyClamped;
+    volatile long Closing;
     volatile long ResumeRequested;
-    WDFWAITLOCK Lock;
+    WDFWAITLOCK Lock, StandbyLock;
     WDFWORKITEM ResumeWork;
+    BOOLEAN (*StandbyQuiet[2])(void *, BOOLEAN);
+    void *StandbyContext[2];
 } BUS_CONTEXT, *WDFDEVICE;
 enum { WdfPowerDeviceD0 = 1, WdfPowerDeviceD3 = 4, WdfPowerDeviceD3Final = 5 };
 enum { PowerActionNone, PowerActionHibernate, PowerActionShutdownOff };
@@ -37,6 +40,9 @@ static ULONG steps[16], marks;
 static int WdfDeviceGetSystemPowerAction(WDFDEVICE d) { (void)d; return action; }
 static void WdfWaitLockAcquire(WDFWAITLOCK l, void *t) { (void)l; (void)t; ++locked; }
 static void WdfWaitLockRelease(WDFWAITLOCK l) { (void)l; --locked; }
+static inline long InterlockedCompareExchange(volatile long *t, long v, long c) {
+    long old = *t; if (old == c) *t = v; return old;
+}
 static long InterlockedExchange(volatile long *t, long v) { long old = *t; *t = v; return old; }
 static void WdfWorkItemEnqueue(WDFWORKITEM w) { (void)w; ++queued; }
 static void WdfDeviceSetFailed(int d, int how) { (void)d; if (how == WdfDeviceFailedAttemptRestart) ++restarts; }
@@ -79,6 +85,7 @@ static void reloads(void) {
     BusResumeRestart(bus.ResumeWork); check(restarts == 1, "the reload restarts the bus");
 }
 int main(void) {
+    (void)InterlockedCompareExchange;
     static const struct { const char *name; int why; enum cen_phase phase; int error; } off[] = {
         {"hibernate", PowerActionHibernate, CEN_READY, 0},
         {"hibernate after a radio stopped alone", PowerActionHibernate, CEN_FAILED, CEN_QUARANTINED},

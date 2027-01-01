@@ -956,6 +956,12 @@ NTSTATUS BusD0Entry(WDFDEVICE Device,WDF_POWER_DEVICE_STATE Previous) {
         }
     }
     if(needReload) {
+        /* Quiet any warm-suspended radios before they enter D0 so they never
+         * read a power-lost or clamped endpoint BAR (BUS.md S3). */
+        WdfWaitLockAcquire(b->StandbyLock,NULL);
+        if(b->StandbyQuiet[0])(void)b->StandbyQuiet[0](b->StandbyContext[0],TRUE);
+        if(b->StandbyQuiet[1])(void)b->StandbyQuiet[1](b->StandbyContext[1],TRUE);
+        WdfWaitLockRelease(b->StandbyLock);
         /* No new leases and no consumer recovery calls on this load. */
         WdfWaitLockAcquire(b->Lock,NULL);b->Provider.Closing=TRUE;WdfWaitLockRelease(b->Lock);
         if(!InterlockedExchange(&b->ResumeRequested,1) && b->ResumeWork) {
