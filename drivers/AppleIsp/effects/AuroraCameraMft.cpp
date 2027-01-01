@@ -25,7 +25,7 @@ static const CLSID kPluginClsid = {
 
 static const LONG kOne = 1 << 24; /* 1.0 in the digital window property */
 static const LONG kMinWindow = kOne / 3 + 1;
-static const DWORD kAnswerTimeoutMs = 15000; /* starting the camera takes a second or two */
+static const DWORD kAnswerTimeoutMs = 25000; /* cold restart plus CH_START (15 s limit) */
 static const UINT32 kNoiseFilterMaxFps = 31;
 
 static LONG g_objects;
@@ -87,32 +87,40 @@ static HRESULT CloneType(IMFMediaType *type, IMFMediaType **out)
 /* One media buffer, open for reading and writing. */
 class OpenPicture {
 public:
-    explicit OpenPicture(IMFSample *sample, UINT32 width, UINT32 height)
+    explicit OpenPicture(IMFSample *sample, UINT32 width, UINT32 height, UINT32 defaultStride)
     {
         BYTE *first = nullptr, *start = nullptr;
         LONG pitch = 0;
         DWORD size = 0, count = 0;
 
-        if (FAILED(sample->GetBufferCount(&count)) || count != 1 ||
+        if (!width || height < 2 || (height & 1u) != 0 ||
+            FAILED(sample->GetBufferCount(&count)) || count != 1 ||
             FAILED(sample->GetBufferByIndex(0, &m_buffer)))
             return;
         if (SUCCEEDED(m_buffer->QueryInterface(IID_PPV_ARGS(&m_2d2))) &&
             SUCCEEDED(m_2d2->Lock2DSize(MF2DBuffer_LockFlags_ReadWrite, &first, &pitch, &start, &size))) {
             m_locked2d = true;
-            size -= first >= start && (size_t)(first - start) <= size ? (DWORD)(first - start) : size;
+            if (first < start || (size_t)(first - start) > size)
+                return;
+            size -= (DWORD)(first - start);
         } else if (SUCCEEDED(m_buffer->Lock(&first, nullptr, &size))) {
             m_locked = true;
-            pitch = (LONG)width;
+            pitch = (LONG)(defaultStride >= width ? defaultStride : width);
         } else {
             return;
         }
         if (pitch < (LONG)width)
             return;
-        /* Some buffers have spare rows below each plane, some end with the last pixel. */
-        const size_t rows = (size + (size_t)pitch - width) / (size_t)pitch;
-        const size_t luma = m_locked2d ? rows * 2 / 3 : height;
+        /*
+         * NV12 chroma starts immediately after `height` luma rows; never derive
+         * luma height from total buffer size / 3 * 2, which shifts chroma down
+         * whenever the backing allocation has 4 KiB / 64 KiB trailing padding.
+         */
+        const size_t luma = height;
+        const size_t totalRows = luma + (size_t)(height / 2);
+        const size_t need = (totalRows - 1) * (size_t)pitch + width;
 
-        if (luma < height || luma + height / 2 > rows)
+        if (size < need)
             return;
         y = first;
         uv = first + luma * (size_t)pitch;
@@ -145,7 +153,10 @@ private:
  */
 class StreamAttributes final : public IMFAttributes, public IKsControl {
 public:
-    StreamAttributes(IMFAttributes *items, IKsControl *control) : m_items(Keep(items)), m_control(Keep(control)) {}
+    StreamAttributes(IMFAttributes *items, IKsControl *control) : m_items(Keep(items)), m_control(Keep(control))
+    {
+        InterlockedIncrement(&g_objects);
+    }
 
     STDMETHODIMP QueryInterface(REFIID iid, void **out) override
     {
@@ -232,6 +243,7 @@ private:
     {
         Drop(m_items);
         Drop(m_control);
+        InterlockedDecrement(&g_objects);
     }
 
     LONG m_refs = 1;
@@ -392,35 +404,53 @@ public:
         {
             Lock lock(m_lock);
 
-            if (!wanted)
-                wanted = Keep(m_out.type);
-            if (!wanted && state == DeviceStreamState_Run)
-                return MF_E_TRANSFORM_TYPE_NOT_SET;
-            if (state == m_out.state && SameFormat(wanted, m_out.type)) {
-                Drop(wanted);
-                return S_OK;
+            if (m_shutdown) {
+                hr = MF_E_SHUTDOWN;
+            } else {
+                if (!wanted)
+                    wanted = Keep(m_out.type);
+                if (!wanted && state == DeviceStreamState_Run) {
+                    hr = MF_E_TRANSFORM_TYPE_NOT_SET;
+                } else if (state == m_out.state && SameFormat(wanted, m_out.type)) {
+                    hr = S_OK;
+                } else {
+                    if (state != DeviceStreamState_Run || !SameFormat(wanted, m_out.type))
+                        DropQueue();
+                    if (state != m_in.state || !SameFormat(wanted, m_in.type)) {
+                        Drop(m_wanted.type);
+                        m_wanted.type = Keep(wanted);
+                        m_wanted.state = state;
+                        request = ++m_request;
+                        m_pendingRequest = request;
+                    } else {
+                        Drop(m_out.type);
+                        m_out.type = Keep(wanted);
+                        m_out.state = state;
+                    }
+                }
             }
-            if (state != DeviceStreamState_Run || !SameFormat(wanted, m_out.type))
-                DropQueue();
-            if (state != m_in.state || !SameFormat(wanted, m_in.type)) {
-                Drop(m_wanted.type);
-                m_wanted.type = Keep(wanted);
-                m_wanted.state = state;
-                request = ++m_request;
-            }
+        }
+        if (!request) {
+            Drop(wanted);
+            return hr;
         }
         /* The camera has to change first: ask for it and wait for SetInputStreamState. */
-        if (request) {
-            hr = Announce(METransformInputStreamStateChanged);
-            if (SUCCEEDED(hr))
-                hr = WaitForInput(request);
-        }
-        if (SUCCEEDED(hr)) {
+        hr = Announce(METransformInputStreamStateChanged);
+        if (SUCCEEDED(hr))
+            hr = WaitForInput(request);
+        {
             Lock lock(m_lock);
 
-            Drop(m_out.type);
-            m_out.type = Keep(wanted);
-            m_out.state = state;
+            if (m_shutdown) {
+                hr = MF_E_SHUTDOWN;
+            } else if (SUCCEEDED(hr)) {
+                Drop(m_out.type);
+                m_out.type = Keep(wanted);
+                m_out.state = state;
+            } else if (m_pendingRequest == request) {
+                m_pendingRequest = 0;
+                ResetWanted();
+            }
         }
         Drop(wanted);
         return hr;
@@ -434,12 +464,22 @@ public:
         if (!type)
             return E_POINTER;
         Lock lock(m_lock);
-        const Stream &from = m_request ? m_wanted : m_in;
 
+        if (m_shutdown)
+            return MF_E_SHUTDOWN;
+        const Stream &from = m_pendingRequest ? m_wanted : m_in;
+
+        *type = nullptr;
+        if (from.type) {
+            hr = CloneType(from.type, type);
+            if (FAILED(hr))
+                return hr;
+        }
+        if (m_pendingRequest)
+            m_handedRequest = m_pendingRequest;
         if (state)
             *state = from.state;
-        *type = nullptr;
-        return from.type ? CloneType(from.type, type) : S_OK;
+        return S_OK;
     }
     /* flags is the camera's own answer to the change. */
     STDMETHODIMP SetInputStreamState(DWORD id, IMFMediaType *type, DeviceStreamState state, DWORD flags) override
@@ -447,6 +487,7 @@ public:
         const HRESULT answer = (HRESULT)flags;
         IMFMediaType *copy = nullptr;
         HRESULT hr = Check(id);
+        bool wake = false;
 
         if (FAILED(hr))
             return hr;
@@ -456,22 +497,48 @@ public:
             Lock effects(m_effectsLock);
             Lock lock(m_lock);
 
-            if (SUCCEEDED(answer) && SUCCEEDED(hr)) {
-                if (copy && !SameFormat(copy, m_in.type)) {
-                    Drop(m_in.type);
-                    m_in.type = Keep(copy);
-                    ReadFormat();
+            if (m_shutdown) {
+                hr = MF_E_SHUTDOWN;
+            } else {
+                const ULONG handed = m_handedRequest;
+
+                m_handedRequest = 0;
+                if (handed != 0 && handed != m_pendingRequest) {
+                    /*
+                     * Delayed answer to an earlier request that already failed or
+                     * timed out: ignore it so it cannot wake a newer waiter or
+                     * leave m_in running while m_out is stopped.
+                     */
+                } else {
+                    const bool hasPending = m_pendingRequest != 0;
+
+                    if (SUCCEEDED(answer) && SUCCEEDED(hr) &&
+                        (hasPending || state != DeviceStreamState_Run ||
+                         m_out.state == DeviceStreamState_Run)) {
+                        if (copy && !SameFormat(copy, m_in.type)) {
+                            Drop(m_in.type);
+                            m_in.type = Keep(copy);
+                            ReadFormat();
+                        }
+                        if (state == DeviceStreamState_Run && m_in.state != DeviceStreamState_Run)
+                            camera_effects_reset(m_effects);
+                        m_in.state = state;
+                        if (state != DeviceStreamState_Run)
+                            DropQueue();
+                    }
+                    if (hasPending) {
+                        m_answer = FAILED(answer) ? answer : hr;
+                        m_answered = m_pendingRequest;
+                        m_pendingRequest = 0;
+                        if (FAILED(m_answer))
+                            ResetWanted();
+                        wake = true;
+                    }
                 }
-                if (state == DeviceStreamState_Run && m_in.state != DeviceStreamState_Run)
-                    camera_effects_reset(m_effects);
-                m_in.state = state;
-                if (state != DeviceStreamState_Run)
-                    DropQueue();
             }
-            m_answer = FAILED(answer) ? answer : hr;
-            m_answered = m_request;
         }
-        WakeAllConditionVariable(&m_answerCame);
+        if (wake)
+            WakeAllConditionVariable(&m_answerCame);
         Drop(copy);
         return hr;
     }
@@ -530,9 +597,13 @@ public:
         *status = 0;
         Lock lock(m_lock);
 
+        if (m_shutdown)
+            return MF_E_SHUTDOWN;
         for (DWORD i = 0; i < count; i++) {
             if (out[i].dwStreamID != m_id)
                 return MF_E_INVALIDSTREAMNUMBER;
+        }
+        for (DWORD i = 0; i < count; i++) {
             out[i].dwStatus = 0;
             if (!m_queued) {
                 out[i].dwStatus = MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE;
@@ -665,6 +736,8 @@ public:
             if (m_shutdown)
                 return MF_E_SHUTDOWN;
             m_shutdown = true;
+            m_pendingRequest = 0;
+            m_handedRequest = 0;
             DropQueue();
             camera_effects_destroy(m_effects);
             m_effects = nullptr;
@@ -819,11 +892,24 @@ private:
         while (!m_shutdown && (LONG)(m_answered - request) < 0) {
             const ULONGLONG now = GetTickCount64();
 
-            if (now >= end)
+            if (now >= end) {
+                if (m_pendingRequest == request) {
+                    m_pendingRequest = 0;
+                    ResetWanted();
+                }
                 return HRESULT_FROM_WIN32(ERROR_TIMEOUT);
+            }
             SleepConditionVariableSRW(&m_answerCame, &m_lock, (DWORD)(end - now), 0);
         }
         return m_shutdown ? MF_E_SHUTDOWN : m_answer;
+    }
+
+    /* Caller holds m_lock. */
+    void ResetWanted()
+    {
+        Drop(m_wanted.type);
+        m_wanted.type = Keep(m_in.type);
+        m_wanted.state = m_in.state;
     }
 
     /* Caller holds m_lock. */
@@ -880,7 +966,7 @@ private:
     void ReadFormat()
     {
         GUID subtype = GUID_NULL;
-        UINT32 width = 0, height = 0, rate = 0, per = 0;
+        UINT32 width = 0, height = 0, rate = 0, per = 0, rawStride = 0;
 
         m_nv12 = SUCCEEDED(m_in.type->GetGUID(MF_MT_SUBTYPE, &subtype)) && subtype == MFVideoFormat_NV12 &&
                  SUCCEEDED(MFGetAttributeSize(m_in.type, MF_MT_FRAME_SIZE, &width, &height));
@@ -888,6 +974,13 @@ private:
             rate = per = 1;
         /* The noise filter has no time left at 60 pictures a second. */
         m_slowEnough = rate / per <= kNoiseFilterMaxFps;
+        m_defaultStride = width;
+        if (SUCCEEDED(m_in.type->GetUINT32(MF_MT_DEFAULT_STRIDE, &rawStride))) {
+            const LONG stride = (LONG)rawStride;
+
+            if (stride >= (LONG)width)
+                m_defaultStride = (UINT32)stride;
+        }
         if (width != m_width || height != m_height || !m_nv12) {
             camera_effects_destroy(m_effects);
             m_effects = nullptr;
@@ -912,13 +1005,21 @@ private:
             set.view = m_follow ? CAMERA_VIEW_FOLLOW : CAMERA_VIEW_FIXED;
             set.window = m_window;
         }
+        if (!set.clean && set.view != CAMERA_VIEW_FOLLOW && set.window.size >= 1.0f) {
+            if (m_effects)
+                camera_effects_reset(m_effects);
+            Lock lock(m_lock);
+
+            m_shown = shown;
+            return;
+        }
         if (!m_effects)
             m_effects = camera_effects_create(m_width, m_height);
         if (!m_effects)
             return;
         if (FAILED(sample->GetSampleTime(&time)) || time < 0)
             time = 0;
-        OpenPicture picture(sample, m_width, m_height);
+        OpenPicture picture(sample, m_width, m_height, m_defaultStride);
 
         if (!picture.y)
             return;
@@ -933,10 +1034,19 @@ private:
     static bool Sized(ULONG flags, ULONG access, void *data, ULONG size, ULONG need, ULONG *returned, HRESULT *hr)
     {
         *returned = 0;
-        if ((flags & KSPROPERTY_TYPE_BASICSUPPORT) && data && size >= sizeof(ULONG)) {
-            *static_cast<ULONG *>(data) = access | KSPROPERTY_TYPE_BASICSUPPORT;
-            *returned = sizeof(ULONG);
-            *hr = S_OK;
+        if (flags & KSPROPERTY_TYPE_BASICSUPPORT) {
+            if (size >= sizeof(ULONG)) {
+                if (!data) {
+                    *hr = E_POINTER;
+                } else {
+                    *static_cast<ULONG *>(data) = access | KSPROPERTY_TYPE_BASICSUPPORT;
+                    *returned = sizeof(ULONG);
+                    *hr = S_OK;
+                }
+            } else {
+                *returned = sizeof(ULONG);
+                *hr = size ? HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER) : HRESULT_FROM_WIN32(ERROR_MORE_DATA);
+            }
         } else if (!(flags & access))
             *hr = HRESULT_FROM_WIN32(ERROR_INVALID_FUNCTION);
         else if (size >= need)
@@ -965,12 +1075,16 @@ private:
             CameraPropertyHeader header;
             ULONGLONG value;
         } *p = static_cast<Payload *>(data);
-        HRESULT hr;
+        HRESULT hr = Ready();
 
+        if (FAILED(hr))
+            return hr;
         if (!Sized(flags, KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET, data, size, sizeof(*p), returned, &hr))
             return hr;
         Lock lock(m_lock);
 
+        if (m_shutdown)
+            return MF_E_SHUTDOWN;
         if (flags & KSPROPERTY_TYPE_SET) {
             const ULONGLONG want = p->header.Flags;
 
@@ -991,12 +1105,16 @@ private:
             CameraPropertyHeader header;
             CameraWindowSetting window;
         } *p = static_cast<Payload *>(data);
-        HRESULT hr;
+        HRESULT hr = Ready();
 
+        if (FAILED(hr))
+            return hr;
         if (!Sized(flags, KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_SET, data, size, sizeof(*p), returned, &hr))
             return hr;
         Lock lock(m_lock);
 
+        if (m_shutdown)
+            return MF_E_SHUTDOWN;
         if (flags & KSPROPERTY_TYPE_SET) {
             const CameraWindowSetting w = p->window;
 
@@ -1081,14 +1199,14 @@ private:
     bool m_shutdown = false;
 
     Stream m_in, m_out, m_wanted;
-    ULONG m_request = 0, m_answered = 0;
+    ULONG m_request = 0, m_pendingRequest = 0, m_handedRequest = 0, m_answered = 0;
     HRESULT m_answer = S_OK;
 
     IMFSample *m_queue[16] = {};
     ULONG m_first = 0, m_queued = 0, m_flushes = 0;
 
     camera_effects *m_effects = nullptr;
-    UINT32 m_width = 0, m_height = 0;
+    UINT32 m_width = 0, m_height = 0, m_defaultStride = 0;
     bool m_nv12 = false, m_slowEnough = false;
 
     ULONGLONG m_noise = kDenoisingAuto;
