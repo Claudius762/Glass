@@ -110,9 +110,11 @@ tritonBridgeRuntimeDeviceRequested(void)
 {
     /* The UCRT table, as in Mesa: the gate keeps the variable out of the Win32
      * block, which child processes inherit. */
-    const char *value = getenv("HONEYKRISP_RT_DEVICE");
+    char value[64] = {0};
+    size_t len = 0u;
+    errno_t err = getenv_s(&len, value, sizeof(value), "HONEYKRISP_RT_DEVICE");
 
-    return value != NULL && value[0] != '\0' && value[0] != '0';
+    return err == 0 && len > 1u && value[0] != '\0' && value[0] != '0';
 }
 
 int

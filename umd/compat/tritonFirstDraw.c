@@ -4,6 +4,7 @@
  * or stays silent; nothing in this file may block or crash the compositor.
  */
 #include <windows.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -174,6 +175,7 @@ static LONG g_fd_present_status = ERROR_FILE_NOT_FOUND;
 static WCHAR g_fd_log[MAX_PATH];         /* AgxwFirstDrawLog, empty = silent */
 static LONG g_fd_lines;
 static LONG g_fd_env_set;                /* this DLL set FD_ENV (tail SET) */
+static SRWLOCK g_fd_env_lock = SRWLOCK_INIT;
 static DWORD g_fd_shared_bgra_only;      /* AgxwSharedBgraOnly, 0 if absent */
 
 /* One admission switch: the input tritonFdGateDecide() takes. */
@@ -540,14 +542,22 @@ tritonFdEnvReadsOne(void *ctx)
 {
     struct fd_env_seen *seen = ctx;
     char mode[2] = {0};
-    const char *crt = getenv(FD_ENV);
-    DWORD n = GetEnvironmentVariableA(FD_ENV, mode, (DWORD)sizeof(mode));
+    char crt[8] = {0};
+    size_t crt_len = 0u;
+    errno_t crt_err = getenv_s(&crt_len, crt, sizeof(crt), FD_ENV);
+    DWORD n;
 
+    SetLastError(ERROR_SUCCESS);
+    n = GetEnvironmentVariableA(FD_ENV, mode, (DWORD)sizeof(mode));
     seen->error = GetLastError();
-    seen->win32 = n == 1u ? mode[0] : '-';
+    seen->win32 = (n == 0u && seen->error == ERROR_ENVVAR_NOT_FOUND)
+        ? '-' : ((n >= 1u && n < (DWORD)sizeof(mode) && mode[0] != '\0')
+                 ? mode[0] : '?');
     (void)_snprintf_s(seen->crt, sizeof(seen->crt), _TRUNCATE, "%s",
-                      crt != NULL ? crt : "-");
-    return n == 0u && crt != NULL && strcmp(crt, "1") == 0;
+                      (crt_err == 0 && crt_len > 0u) ? crt
+                      : (crt_err == ERANGE ? "?" : "-"));
+    return n == 0u && seen->error == ERROR_ENVVAR_NOT_FOUND &&
+           crt_err == 0 && crt_len == 2u && strcmp(crt, "1") == 0;
 }
 
 static void
@@ -570,7 +580,10 @@ tritonFdEnvClear(void *ctx)
 void
 tritonFdBridgeOff(unsigned generation)
 {
+    AcquireSRWLockExclusive(&g_fd_env_lock);
     tritonFdEnvClear(NULL);
+    InterlockedExchange(&g_fd_env_set, 0);
+    ReleaseSRWLockExclusive(&g_fd_env_lock);
     tritonFdLog("gate: G%u adapter has no runtime-device bridge; %s cleared, "
                 "the backend opens its own device", generation, FD_ENV);
 }
@@ -668,19 +681,22 @@ tritonFirstDrawGate(void)
     else
         who = "AgxwFirstDrawAll";
     /* The tail shared by all admissions: FD_ENV=1 in the UCRT table, read
-     * back; written once per process. */
+     * back; written once per process. Serialized so concurrent CreateDevice
+     * threads cannot observe the brief Win32 entry created by _putenv_s
+     * before SetEnvironmentVariableA(FD_ENV, NULL) removes it. */
     memset(&seen, 0, sizeof(seen));
+    AcquireSRWLockExclusive(&g_fd_env_lock);
     env = tritonFdEnvApply(&ops, InterlockedCompareExchange(&g_fd_env_set,
                                                             0, 0) != 0);
+    InterlockedExchange(&g_fd_env_set, env == TRITON_FD_ENV_FAILED ? 0 : 1);
+    ReleaseSRWLockExclusive(&g_fd_env_lock);
     if (env == TRITON_FD_ENV_FAILED) {
-        InterlockedExchange(&g_fd_env_set, 0);
         tritonFdLog("gate: refuse, %s: environment set failed win32=%c crt=%s "
                     "error %lu; both views cleared", who,
                     seen.win32 ? seen.win32 : '-', seen.crt[0] ? seen.crt : "-",
                     seen.error);
         return 0;
     }
-    InterlockedExchange(&g_fd_env_set, 1);
     tritonFdLog("gate: allow, driver key %s (switch 0x%08x); %s %s win32=- "
                 "crt=1", who, AGXW_AGREE_SWITCH_ON, FD_ENV,
                 env == TRITON_FD_ENV_KEPT ? "kept (set earlier by this DLL)"
