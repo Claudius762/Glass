@@ -213,6 +213,22 @@ typedef VOID (*NTASI_ISP_SETFILE_FIXUP_FN)(
     _Inout_updates_bytes_(Len) uint8_t *Buf,
     _In_ ULONG Len);
 
+/*
+ * Per-backend Desk View hardware capability & fixed-point optical descriptor
+ * (zero float/double; published via NTASI_ISP_PROPERTY_DESKVIEW_CAPS).
+ */
+typedef struct _NTASI_ISP_DESKVIEW_DESC {
+    BOOLEAN HasHwTileGdc;
+    uint32_t SensorW;
+    uint32_t SensorH;
+    uint32_t FocalMilliPx;
+    int32_t  RadialK1Micro;
+    uint32_t RadiusLimitMilliPx;
+    int32_t  TiltUpMilliDeg;
+    uint32_t ZNearMicro;
+    uint32_t ZFarMicro;
+} NTASI_ISP_DESKVIEW_DESC;
+
 typedef struct _NTASI_ISP_DIRECT_BACKEND {
     const CHAR *Name;
     ULONG ChipId;
@@ -235,6 +251,7 @@ typedef struct _NTASI_ISP_DIRECT_BACKEND {
     BOOLEAN DeferFramesUntilStart;
     BOOLEAN HasDeskView;    /* publish the Desk View camera */
     BOOLEAN HasFastRate;    /* offer the 60 fps modes */
+    NTASI_ISP_DESKVIEW_DESC DeskView;
 
     /*
      * Power the firmware and every ISP domain off after this long without a

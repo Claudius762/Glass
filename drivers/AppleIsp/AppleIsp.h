@@ -56,6 +56,7 @@
 #include "AppleIspBootCore.h"
 #include "AppleIspCmdCore.h"
 #include "AppleIspCore.h"
+#include "AppleIspDeskViewCaps.h"
 #include "AppleIspIovaCore.h"
 #include "AppleIspIpcCore.h"
 #include "AppleIspStreamCore.h"
@@ -256,6 +257,8 @@ EXTERN_C const GUID NTASI_ISP_PROPSETID_Telemetry;
     0x0D5B2F21L, 0x9E31, 0x4F7A, 0x9C, 0x2E, 0x4B, 0x1F, 0x1C, 0x9A, 0x5D, 0x80
 
 #define NTASI_ISP_PROPERTY_TELEMETRY 0u
+
+EXTERN_C const GUID NTASI_ISP_PROPSETID_DeskView;
 
 /* ----------------------------------------------------------------- surfaces */
 

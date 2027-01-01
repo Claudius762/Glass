@@ -17,8 +17,32 @@ extern "C" {
 
 struct desk_view;
 
-/* Even sizes, 32 to 4096.  NULL on bad size or allocation failure. */
-struct desk_view *desk_view_create(uint32_t width, uint32_t height);
+/*
+ * Active-sensor optical model and overhead desk plane geometry.
+ * Populated from AppleIsp's KS Desk View capability property, or from
+ * desk_view_params_default() for legacy J813/IMX958 fallback.
+ */
+struct desk_view_params {
+	double sensor_w;
+	double sensor_h;
+	double focal_px;
+	double radial_k1;
+	double radius_limit;
+	double tilt_up_deg;
+	double z_near;
+	double z_far;
+};
+
+/* Populate *out with the default J813/IMX958 Desk View optical model. */
+void desk_view_params_default(struct desk_view_params *out);
+
+/* Return true if all optical parameters are finite and within safe bounds. */
+bool desk_view_params_valid(const struct desk_view_params *params);
+
+/* Even sizes, 32 to 4096.  params == NULL uses desk_view_params_default().
+ * Returns NULL on bad size, invalid params, or allocation failure. */
+struct desk_view *desk_view_create(uint32_t width, uint32_t height,
+				   const struct desk_view_params *params);
 void desk_view_destroy(struct desk_view *);
 
 /*
@@ -40,6 +64,18 @@ void desk_view_run(const struct desk_view *dv,
 void desk_view_run_rgb32(const struct desk_view *dv,
 			 const uint8_t *src_row0, ptrdiff_t src_stride,
 			 uint8_t *dst_row0, ptrdiff_t dst_stride);
+
+/*
+ * Crop and bilinearly scale one 32-bit BGRA picture to a normalized window
+ * [win_x, win_x + win_size] x [win_y, win_y + win_size] without needing
+ * dewarp LUTs (used both after software dewarp and on HW Tile GDC bypass).
+ * zoom_x must hold at least width entries.  src and dst must not overlap.
+ */
+void desk_view_zoom_rgb32_frame(uint32_t width, uint32_t height,
+				uint16_t *zoom_x,
+				const uint8_t *src_row0, ptrdiff_t src_stride,
+				uint8_t *dst_row0, ptrdiff_t dst_stride,
+				float win_x, float win_y, float win_size);
 
 /*
  * Crop and bilinearly scale one 32-bit BGRA picture to a normalized window

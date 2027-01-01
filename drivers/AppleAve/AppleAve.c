@@ -111,10 +111,6 @@ typedef struct _AVE_ENGINE_PROFILE {
     uint64_t VcbarMask;
     BOOLEAN RestoreDataFirst;
     uint32_t LfsRefScale;
-    uint64_t FallbackTextPhys;
-    uint32_t FallbackTextSize;
-    uint64_t FallbackDataPhys;
-    uint32_t FallbackDataSize;
     uint32_t CandPairCount;
     uint32_t CandPairs[AVE_MAX_CAND_PAIRS][2];
     BOOLEAN UsePmgr2Psd;
@@ -145,10 +141,6 @@ static const AVE_ENGINE_PROFILE g_AveProfT8152 = {
     .VcbarMask = ~0ULL,
     .RestoreDataFirst = TRUE,
     .LfsRefScale = 2u,
-    .FallbackTextPhys = 0ULL,
-    .FallbackTextSize = 0u,
-    .FallbackDataPhys = 0ULL,
-    .FallbackDataSize = 0u,
     .CandPairCount = 6u,
     .CandPairs = {
         { 27u, 27u }, { 28u, 28u }, { 29u, 29u },
@@ -180,10 +172,6 @@ static const AVE_ENGINE_PROFILE g_AveProfT8142 = {
     .VcbarMask = ~0ULL,
     .RestoreDataFirst = TRUE,
     .LfsRefScale = 2u,
-    .FallbackTextPhys = 0x10000C8C000ULL,
-    .FallbackTextSize = 0x14C000u,
-    .FallbackDataPhys = 0x10002370000ULL,
-    .FallbackDataSize = 0x12C000u,
     .CandPairCount = 3u,
     .CandPairs = { { 27u, 27u }, { 27u, 25u }, { 29u, 27u } },
 };
@@ -213,10 +201,6 @@ static const AVE_ENGINE_PROFILE g_AveProfT6031[2] = {
         .VcbarMask = 0x000003fffffff800ULL,
         .RestoreDataFirst = TRUE,
         .LfsRefScale = 2u,
-        .FallbackTextPhys = 0ULL,
-        .FallbackTextSize = 0u,
-        .FallbackDataPhys = 0ULL,
-        .FallbackDataSize = 0u,
         .CandPairCount = 6u,
         .CandPairs = {
             { 19u, 19u }, { 18u, 18u }, { 17u, 17u },
@@ -246,10 +230,6 @@ static const AVE_ENGINE_PROFILE g_AveProfT6031[2] = {
         .VcbarMask = 0x000003fffffff800ULL,
         .RestoreDataFirst = TRUE,
         .LfsRefScale = 2u,
-        .FallbackTextPhys = 0ULL,
-        .FallbackTextSize = 0u,
-        .FallbackDataPhys = 0ULL,
-        .FallbackDataSize = 0u,
         .CandPairCount = 6u,
         .CandPairs = {
             { 19u, 19u }, { 18u, 18u }, { 17u, 17u },
@@ -285,10 +265,6 @@ static const AVE_ENGINE_PROFILE g_AveProfT6030 = {
     .VcbarMask = 0x000003fffffff800ULL,
     .RestoreDataFirst = TRUE,
     .LfsRefScale = 2u,
-    .FallbackTextPhys = 0ULL,
-    .FallbackTextSize = 0u,
-    .FallbackDataPhys = 0ULL,
-    .FallbackDataSize = 0u,
     .CandPairCount = 6u,
     .CandPairs = {
         { 19u, 19u }, { 18u, 18u }, { 17u, 17u },
@@ -4439,19 +4415,16 @@ AveSnapshotPreloadedFw(_Inout_ AVE_DEVICE_STATE *Dev)
     PHYSICAL_ADDRESS pa;
     AVE_ADT_SEG_INFO seg;
 
-    if (AveLookupAdtSegments(Dev->Prof->SocId, Dev->Prof->AdtNodeName, &seg)) {
-        Dev->TextPhys = seg.TextPhys;
-        Dev->TextSize = seg.TextSize;
-        Dev->DataPhys = seg.DataPhys;
-        Dev->DataSize = seg.DataSize;
-    } else if (Dev->Prof->FallbackTextPhys != 0ULL && Dev->Prof->FallbackTextSize != 0u) {
-        Dev->TextPhys = Dev->Prof->FallbackTextPhys;
-        Dev->TextSize = Dev->Prof->FallbackTextSize;
-        Dev->DataPhys = Dev->Prof->FallbackDataPhys;
-        Dev->DataSize = Dev->Prof->FallbackDataSize;
-    } else {
+    if (!AveLookupAdtSegments(Dev->Prof->SocId, Dev->Prof->AdtNodeName, &seg) ||
+        seg.TextPhys == 0ULL || seg.TextSize == 0u ||
+        seg.DataPhys == 0ULL || seg.DataSize == 0u) {
         return STATUS_DEVICE_DOES_NOT_EXIST;
     }
+
+    Dev->TextPhys = seg.TextPhys;
+    Dev->TextSize = seg.TextSize;
+    Dev->DataPhys = seg.DataPhys;
+    Dev->DataSize = seg.DataSize;
 
     if (Dev->Prof->SocId != 0x8152u) {
         /* Compute __TEXT CRC32 (and check known 26B123 vs 9003.78.0 builds).

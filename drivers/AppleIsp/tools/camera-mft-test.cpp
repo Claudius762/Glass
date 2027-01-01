@@ -22,7 +22,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../AppleIspDeskViewCaps.h"
 #include "../effects/device-transform.h"
+
+static const GUID kPropSetDeskView = NTASI_ISP_DESKVIEW_PROPSET_GUID_INIT;
 
 static const CLSID kPluginClsid = {
     0xf999bbee, 0x2ff7, 0x4a10, { 0xb8, 0x2a, 0x5d, 0x10, 0x6e, 0xc6, 0x52, 0x3a } };
@@ -63,8 +66,18 @@ static const struct {
 /* The camera as the plug-in sees it. */
 class Camera final : public IMFDeviceTransform, public IKsControl {
 public:
+    enum class DeskCapsMode {
+        LegacyUnsupported,
+        SoftwareJ813,
+        CustomOptics,
+        HwTileGdc,
+        Disabled,
+    };
+
     LONG refs = 1;
     int properties = 0;
+    int deskCapsQueries = 0;
+    DeskCapsMode deskCapsMode = DeskCapsMode::LegacyUnsupported;
 
     STDMETHODIMP QueryInterface(REFIID iid, void **out) override
     {
@@ -105,7 +118,57 @@ public:
         OK(MFCreateAttributes(out, 1));
         return (*out)->SetUINT32(MF_EVENT_MFT_INPUT_STREAM_ID, 4711);
     }
-    STDMETHODIMP KsProperty(PKSPROPERTY, ULONG, void *, ULONG, ULONG *) override { return properties++, 0x5a5a; }
+    STDMETHODIMP KsProperty(PKSPROPERTY prop, ULONG propSize, void *data, ULONG dataSize, ULONG *returned) override
+    {
+        if (prop && propSize >= sizeof(KSPROPERTY) &&
+            prop->Set == kPropSetDeskView && prop->Id == NTASI_ISP_PROPERTY_DESKVIEW_CAPS &&
+            (prop->Flags & KSPROPERTY_TYPE_GET) != 0) {
+            deskCapsQueries++;
+            if (deskCapsMode == DeskCapsMode::LegacyUnsupported) {
+                if (returned)
+                    *returned = 0;
+                return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+            }
+            if (!data || dataSize < sizeof(NTASI_ISP_DESKVIEW_CAPS)) {
+                if (returned)
+                    *returned = sizeof(NTASI_ISP_DESKVIEW_CAPS);
+                return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+            }
+            NTASI_ISP_DESKVIEW_CAPS caps = {};
+            caps.Version = NTASI_ISP_DESKVIEW_CAPS_VERSION;
+            caps.Size = sizeof(caps);
+            if (deskCapsMode == DeskCapsMode::SoftwareJ813) {
+                caps.Flags = NTASI_ISP_DESKVIEW_FLAG_SUPPORTED | NTASI_ISP_DESKVIEW_FLAG_HAS_INTRINSICS;
+                caps.SensorW = NTASI_ISP_J813_DESK_SENSOR_W;
+                caps.SensorH = NTASI_ISP_J813_DESK_SENSOR_H;
+                caps.FocalMilliPx = NTASI_ISP_J813_DESK_FOCAL_MILLI_PX;
+                caps.RadialK1Micro = NTASI_ISP_J813_DESK_RADIAL_K1_MICRO;
+                caps.RadiusLimitMilliPx = NTASI_ISP_J813_DESK_RADIUS_LIMIT_MPX;
+                caps.TiltUpMilliDeg = NTASI_ISP_J813_DESK_TILT_UP_MILLI_DEG;
+                caps.ZNearMicro = NTASI_ISP_J813_DESK_Z_NEAR_MICRO;
+                caps.ZFarMicro = NTASI_ISP_J813_DESK_Z_FAR_MICRO;
+            } else if (deskCapsMode == DeskCapsMode::CustomOptics) {
+                caps.Flags = NTASI_ISP_DESKVIEW_FLAG_SUPPORTED | NTASI_ISP_DESKVIEW_FLAG_HAS_INTRINSICS;
+                caps.SensorW = NTASI_ISP_J813_DESK_SENSOR_W;
+                caps.SensorH = NTASI_ISP_J813_DESK_SENSOR_H;
+                caps.FocalMilliPx = 760000u; /* noticeably wider than J813 980 px */
+                caps.RadialK1Micro = 150000;
+                caps.RadiusLimitMilliPx = 1605000u;
+                caps.TiltUpMilliDeg = 22000; /* 22 deg vs J813 15 deg */
+                caps.ZNearMicro = 800000u;
+                caps.ZFarMicro = 2200000u;
+            } else if (deskCapsMode == DeskCapsMode::HwTileGdc) {
+                caps.Flags = NTASI_ISP_DESKVIEW_FLAG_SUPPORTED | NTASI_ISP_DESKVIEW_FLAG_HW_TILE_GDC;
+            } else {
+                caps.Flags = 0u;
+            }
+            memcpy(data, &caps, sizeof(caps));
+            if (returned)
+                *returned = sizeof(caps);
+            return S_OK;
+        }
+        return properties++, 0x5a5a;
+    }
     STDMETHODIMP KsMethod(PKSMETHOD, ULONG, void *, ULONG, ULONG *) override { return S_OK; }
     STDMETHODIMP KsEvent(PKSEVENT, ULONG, void *, ULONG, ULONG *) override { return S_OK; }
 
@@ -925,7 +988,150 @@ int main(int argc, char **argv)
         CHECK(g_plugin->Release() == 0, "Desk View plug-in still referenced");
         CHECK(canUnload() == S_OK, "cannot unload after Desk View");
         CHECK(camera.refs == 1, "camera still referenced %ld times after Desk View", (long)camera.refs);
+        CHECK(camera.deskCapsQueries >= 1, "Desk View MFT did not query KS capability handshake");
         CloseHandle(dvThread);
+    }
+
+    /* Verify KS Desk View capability handshake modes:
+     *   1. HwTileGdc (e.g., T8132): software dewarp bypassed on NV12 and RGB32 (no double-warp),
+     *      while RGB32 manual 2x zoom still works cleanly without warping.
+     *   2. SoftwareJ813 vs CustomOptics: queried intrinsics parameterize desk_view_create().
+     *   3. Disabled (Flags == 0): software dewarp bypassed safely. */
+    auto runDeskCapsCheck = [&](Camera::DeskCapsMode mode, bool expectBypass, BYTE **outNv12) {
+        IClassFactory *dvFactory = nullptr;
+        IMFShutdown *dvShutdown = nullptr;
+        IMFAttributes *dvInit = nullptr;
+        HANDLE dvThread = nullptr;
+
+        camera.deskCapsMode = mode;
+        g_ignoreChanges = false;
+        g_cameraAnswer = S_OK;
+        OK(get(kDeskViewClsid, __uuidof(IClassFactory), (void **)&dvFactory));
+        OK(dvFactory->CreateInstance(nullptr, __uuidof(IMFDeviceTransform), (void **)&g_plugin));
+        dvFactory->Release();
+        OK(g_plugin->QueryInterface(__uuidof(IMFMediaEventGenerator), (void **)&g_events));
+        OK(g_plugin->QueryInterface(IID_IKsControl, (void **)&g_control));
+        OK(g_plugin->QueryInterface(__uuidof(IMFShutdown), (void **)&dvShutdown));
+        OK(MFCreateAttributes(&dvInit, 1));
+        OK(dvInit->SetUnknown(kConnectedFilterKsControl, static_cast<IMFDeviceTransform *>(&camera)));
+        OK(g_plugin->InitializeTransform(dvInit));
+        dvInit->Release();
+        dvThread = CreateThread(nullptr, 0, Service, nullptr, 0, nullptr);
+        CHECK(dvThread != nullptr, "Desk View handshake event thread");
+
+        /* NV12 check */
+        OK(Start(5));
+        OK(SetNoise(kDenoisingOff));
+        OK(SetWindow(kWindowManual, 0, 0, kOne));
+        {
+            const UINT32 w = 1920, h = 1440;
+            IMFSample *in = Picture(w, h, true, 4000000000ll, 5, 0, 0, 0);
+            BYTE *before = Bytes(in, &size);
+            IMFSample *out = Through(in, nullptr);
+            BYTE *after = Bytes(out, &size2);
+            CHECK(size == size2, "Desk View NV12 size changed");
+            if (expectBypass) {
+                CHECK(!memcmp(before, after, size),
+                      "Desk View HW-GDC/disabled mode modified NV12 frame (would double-warp!)");
+            } else {
+                CHECK(memcmp(before, after, size) != 0,
+                      "Desk View SW mode failed to warp NV12 frame");
+            }
+            if (outNv12) {
+                *outNv12 = after;
+            } else {
+                free(after);
+            }
+            free(before);
+            Finish(in, out);
+        }
+
+        /* RGB32 check (pass-through when bypassed + 2x manual zoom without dewarp) */
+        OK(Start(6));
+        OK(SetWindow(kWindowManual, 0, 0, kOne));
+        {
+            const UINT32 w = 1920, h = 1440;
+            IMFSample *in;
+            IMFMediaBuffer *buf;
+            BYTE *p = nullptr;
+            OK(MFCreateMemoryBuffer(w * h * 4, &buf));
+            OK(buf->Lock(&p, nullptr, nullptr));
+            for (UINT32 r = 0; r < h; r++)
+                for (UINT32 c = 0; c < w; c++) {
+                    BYTE *px = p + ((size_t)r * w + c) * 4;
+                    px[0] = (BYTE)(c * 255 / w);
+                    px[1] = (BYTE)(r * 255 / h);
+                    px[2] = (BYTE)((r < h / 2 && c < w / 2) ? 240 : 20);
+                    px[3] = 255;
+                }
+            buf->Unlock();
+            OK(buf->SetCurrentLength(w * h * 4));
+            OK(MFCreateSample(&in));
+            OK(in->AddBuffer(buf));
+            OK(in->SetSampleTime(4000333333ll));
+            buf->Release();
+
+            BYTE *before = Bytes(in, &size);
+            IMFSample *out = Through(in, nullptr);
+            BYTE *after = Bytes(out, &size2);
+            CHECK(size == size2, "Desk View RGB32 size changed");
+            if (expectBypass) {
+                CHECK(!memcmp(before, after, size),
+                      "Desk View HW-GDC/disabled mode modified RGB32 frame (would double-warp!)");
+                /* Manual 2x zoom on bypassed RGB32 must zoom without applying overhead rotation/warp. */
+                OK(SetWindow(kWindowManual, kOne / 4, kOne / 4, kOne / 2));
+                IMFSample *inZ;
+                IMFMediaBuffer *bufZ;
+                BYTE *pz = nullptr;
+                OK(MFCreateMemoryBuffer(w * h * 4, &bufZ));
+                OK(bufZ->Lock(&pz, nullptr, nullptr));
+                memcpy(pz, before, size);
+                bufZ->Unlock();
+                OK(bufZ->SetCurrentLength(w * h * 4));
+                OK(MFCreateSample(&inZ));
+                OK(inZ->AddBuffer(bufZ));
+                OK(inZ->SetSampleTime(4000666666ll));
+                bufZ->Release();
+                IMFSample *outZ = Through(inZ, nullptr);
+                BYTE *zoomed = Bytes(outZ, &size2);
+                /* Center of top-left quadrant in 2x zoom corresponds to (w/4 + w/8, h/4 + h/8) in unwarped source -> R=240. */
+                const BYTE *ulPx = zoomed + ((size_t)(h / 4) * w + (w / 4)) * 4;
+                const BYTE *lrPx = zoomed + ((size_t)(3 * h / 4) * w + (3 * w / 4)) * 4;
+                CHECK(ulPx[2] > 200 && lrPx[2] < 40,
+                      "Desk View bypassed RGB32 2x zoom unexpectedly warped orientation (ulR=%u lrR=%u)",
+                      ulPx[2], lrPx[2]);
+                free(zoomed);
+                Finish(inZ, outZ);
+                OK(SetWindow(kWindowManual, 0, 0, kOne));
+            }
+            free(before);
+            free(after);
+            Finish(in, out);
+        }
+
+        OK(dvShutdown->Shutdown());
+        CHECK(WaitForSingleObject(dvThread, 5000) == WAIT_OBJECT_0, "Desk View handshake events open");
+        dvShutdown->Release();
+        g_control->Release();
+        g_events->Release();
+        CHECK(g_plugin->Release() == 0, "Desk View handshake plug-in still referenced");
+        CHECK(canUnload() == S_OK, "cannot unload after Desk View handshake");
+        CHECK(camera.refs == 1, "camera still referenced %ld times", (long)camera.refs);
+        CloseHandle(dvThread);
+    };
+
+    {
+        BYTE *j813Nv12 = nullptr;
+        BYTE *customNv12 = nullptr;
+
+        runDeskCapsCheck(Camera::DeskCapsMode::HwTileGdc, true, nullptr);
+        runDeskCapsCheck(Camera::DeskCapsMode::Disabled, true, nullptr);
+        runDeskCapsCheck(Camera::DeskCapsMode::SoftwareJ813, false, &j813Nv12);
+        runDeskCapsCheck(Camera::DeskCapsMode::CustomOptics, false, &customNv12);
+        CHECK(j813Nv12 && customNv12 && memcmp(j813Nv12, customNv12, 1920u * 1440u) != 0,
+              "Custom Desk View intrinsics produced identical output to J813 defaults");
+        free(j813Nv12);
+        free(customNv12);
     }
 
     MFShutdown();
