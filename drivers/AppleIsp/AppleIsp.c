@@ -134,6 +134,10 @@ const GUID NTASI_ISP_PROPSETID_Telemetry = {
     NTASI_ISP_DECLARE_RANGE_AT(w, h, stride, NTASI_ISP_FAST_INTERVAL_100NS,        \
                                NTASI_ISP_FAST_FPS)
 
+/* Clamp 64-bit bits/sec into signed 32-bit LONG for KS_VIDEO_STREAM_CONFIG_CAPS. */
+#define NTASI_ISP_CLAMP_LONG_BPS(bps)                                              \
+    ((LONG)(((ULONGLONG)(bps)) > 0x7fffffffULL ? 0x7fffffffULL : (ULONGLONG)(bps)))
+
 /* Top-down 32-bit BGRA range (negative biHeight = top-down DIB). */
 #define NTASI_ISP_DECLARE_RANGE_RGB32(w, h)                                        \
     {                                                                              \
@@ -157,13 +161,16 @@ const GUID NTASI_ISP_PROPSETID_Telemetry = {
             0, 0, 0, 0,                                                            \
             NTASI_ISP_FRAME_INTERVAL_100NS,                                        \
             NTASI_ISP_FRAME_INTERVAL_100NS,                                        \
-            (DWORD)((w) * (h) * 4u * 8u * NTASI_ISP_FRAME_RATE_FPS_MAX),           \
-            (DWORD)((w) * (h) * 4u * 8u * NTASI_ISP_FRAME_RATE_FPS_MAX)            \
+            NTASI_ISP_CLAMP_LONG_BPS((ULONGLONG)(w) * (ULONGLONG)(h) * 4ULL * 8ULL * \
+                                     NTASI_ISP_FRAME_RATE_FPS_MAX),                \
+            NTASI_ISP_CLAMP_LONG_BPS((ULONGLONG)(w) * (ULONGLONG)(h) * 4ULL * 8ULL * \
+                                     NTASI_ISP_FRAME_RATE_FPS_MAX)                 \
         },                                                                         \
         {   /* KS_VIDEOINFOHEADER2 */                                              \
             {0, 0, (w), (h)},                                                      \
             {0, 0, (w), (h)},                                                      \
-            (DWORD)((w) * (h) * 4u * 8u * NTASI_ISP_FRAME_RATE_FPS_MAX),           \
+            (DWORD)((ULONGLONG)(w) * (ULONGLONG)(h) * 4ULL * 8ULL *                \
+                    NTASI_ISP_FRAME_RATE_FPS_MAX),                                 \
             0,                                                                     \
             NTASI_ISP_FRAME_INTERVAL_100NS,                                        \
             0, /* dwInterlaceFlags: progressive */                                 \
@@ -871,14 +878,14 @@ extern const KSPIN_DESCRIPTOR_EX g_FastPinDescriptor;
 
 /*
  * The static filter table serves every ISP, so the modes only some have are put
- * in here, before the camera is opened for the first time.
+ * in here, before the camera is opened for the first time.  Called from
+ * AVStrMiniDeviceStart, where AVStream already holds the device mutex.
  */
 static VOID AppleIspOfferFastRate(_In_ PKSDEVICE Device)
 {
     PKSFILTERFACTORY factory;
     NTSTATUS status = STATUS_NOT_FOUND;
 
-    KsAcquireDevice(Device);
     factory = KsDeviceGetFirstChildFilterFactory(Device);
     if (factory != NULL)
         status = KsEdit(factory, &factory->FilterDescriptor, NTASI_ISP_POOL_TAG);
@@ -887,7 +894,6 @@ static VOID AppleIspOfferFastRate(_In_ PKSDEVICE Device)
             &g_FastPinDescriptor;
         status = KsFilterFactoryUpdateCacheData(factory, factory->FilterDescriptor);
     }
-    KsReleaseDevice(Device);
     if (!NT_SUCCESS(status))
         NTASI_ISP_ERR("60 fps modes: 0x%08lx", status);
 }
@@ -895,18 +901,17 @@ static VOID AppleIspOfferFastRate(_In_ PKSDEVICE Device)
 /*
  * Only on an ISP that has Desk View, so not in the static filter table.  The
  * reference string is the one the INF names the camera under; an INF interface
- * that no filter turns on stays invisible.
+ * that no filter turns on stays invisible.  Called from AVStrMiniDeviceStart,
+ * where AVStream already holds the device mutex.
  */
 static VOID AppleIspPublishDeskView(_In_ PKSDEVICE Device)
 {
     NTSTATUS status;
 
-    KsAcquireDevice(Device);
     status = KsCreateFilterFactory(Device->FunctionalDeviceObject,
                                    &g_DeskViewFilterDescriptor, L"DeskView",
                                    NULL, KSCREATE_ITEM_FREEONSTOP, NULL, NULL,
                                    NULL);
-    KsReleaseDevice(Device);
     if (!NT_SUCCESS(status))
         NTASI_ISP_ERR("no Desk View camera: 0x%08lx", status);
 }
@@ -1762,6 +1767,7 @@ static NTSTATUS AppleIspPinCreate(_In_ PKSPIN Pin, _In_ PIRP Irp)
 {
     struct ntasi_isp_frame_geometry geometry;
     ULONG modeIndex = 0;
+    NTSTATUS status;
 
     UNREFERENCED_PARAMETER(Irp);
 
@@ -1769,8 +1775,14 @@ static NTSTATUS AppleIspPinCreate(_In_ PKSPIN Pin, _In_ PIRP Irp)
         !ntasi_isp_mode_geometry(modeIndex, &geometry))
         return STATUS_SUCCESS;
 
-    if (NT_SUCCESS(KsEdit(Pin, &Pin->Descriptor, NTASI_ISP_POOL_TAG)) &&
-        NT_SUCCESS(KsEdit(Pin, &Pin->Descriptor->AllocatorFraming, NTASI_ISP_POOL_TAG))) {
+    status = KsEdit(Pin, &Pin->Descriptor, NTASI_ISP_POOL_TAG);
+    if (!NT_SUCCESS(status))
+        return status;
+    status = KsEdit(Pin, &Pin->Descriptor->AllocatorFraming, NTASI_ISP_POOL_TAG);
+    if (!NT_SUCCESS(status))
+        return status;
+
+    {
         PKSALLOCATOR_FRAMING_EX framing =
             (PKSALLOCATOR_FRAMING_EX)Pin->Descriptor->AllocatorFraming;
         ULONG frameSize = AppleIspFormatIsRgb32(Pin->ConnectionFormat)
@@ -1808,7 +1820,7 @@ DECLARE_SIMPLE_FRAMING_EX(
     NTASI_ISP_FRAME_BUFFERS,
     FILE_64_BYTE_ALIGNMENT - 1,
     0,
-    1920u * 1080u * 4u);
+    1920u * 1440u * 4u);
 
 /*
  * ==========================================================================

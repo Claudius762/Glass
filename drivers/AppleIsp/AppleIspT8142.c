@@ -1400,8 +1400,7 @@ static NTSTATUS AppleIspT8142ConfigureCapture(_Inout_ PNTASI_ISP_DEVICE Device,
     if (!NT_SUCCESS(st))
         return st;
 
-    st = AppleIspT8142SendPictureSettings(Device, AppleIspAneMlvnrUsable(Device) &&
-                                                      !Device->DeskView);
+    st = AppleIspT8142SendPictureSettings(Device, useMlvnr);
     if (!NT_SUCCESS(st))
         return st;
 
@@ -1674,6 +1673,16 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     AppleIspDirectSubDomainsDown(Device, "T8142", s->Pmgr, g_T8142SubDomains,
                                  RTL_NUMBER_OF(g_T8142SubDomains));
 
+    /*
+     * Clear CommandBlock/CommandIova under CommandLock before destroying any
+     * surfaces; PmgrSubUp is already FALSE under CommandLock so the service
+     * thread cannot touch IPC rings or SharedSurface[].
+     */
+    (VOID)KeWaitForSingleObject(&Device->CommandLock, Executive, KernelMode, FALSE, NULL);
+    Device->CommandBlock = NULL;
+    Device->CommandIova = 0;
+    (VOID)KeReleaseMutex(&Device->CommandLock, FALSE);
+
     /* Release stream, shared, and boot surfaces while DART/isp_sys still valid */
     AppleIspDirectStreamRelease(Device);
     for (ULONG i = 0; i < Device->SharedSurfaceCount; ++i) {
@@ -1685,8 +1694,6 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     AppleIspDirectFreeChunkList(&s->ExtraChunks);
     AppleIspDirectSurfaceDestroy(Device, &Device->DataSurface);
     AppleIspDirectSurfaceDestroy(Device, &Device->IpcSurface);
-    Device->CommandBlock = NULL;
-    Device->CommandIova = 0;
 
     T8142DartDeactivateAndFree(s);
 

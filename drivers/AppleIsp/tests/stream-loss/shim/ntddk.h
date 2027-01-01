@@ -177,6 +177,7 @@ VOID WRITE_REGISTER_ULONG64(volatile ULONGLONG *R, ULONGLONG V);
 VOID RtlCopyMemory(PVOID To, const void *From, SIZE_T Size);
 #define RtlMoveMemory memmove
 #define InterlockedExchange(p, v) __sync_lock_test_and_set(p, v)
+#define InterlockedIncrement(p) __sync_add_and_fetch(p, 1)
 #define DbgPrintEx(a, b, ...) ((void)0)
 
 /* No files here: the driver goes on without the setfile. */

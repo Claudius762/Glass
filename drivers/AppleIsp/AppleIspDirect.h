@@ -200,7 +200,7 @@ typedef struct _APPLE_ISP_DIRECT_STATE {
     ULONG SmAllocCount;
     ULONGLONG SmAlloc100ns;
     ULONGLONG StreamAlloc100ns; /* for the buffers of the last stream */
-    ULONG PagesRefused;         /* surfaces Windows had no loose pages for */
+    volatile LONG PagesRefused; /* surfaces Windows had no loose pages for */
     ULONG DartErrGlobal[3];
     ULONG DartErrAddrLo[3];
 } APPLE_ISP_DIRECT_STATE;
