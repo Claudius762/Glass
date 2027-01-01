@@ -253,13 +253,14 @@ static JPEG_ENGINE *EngineFind(uint64_t Owner)
  */
 static NTSTATUS EngineTake(uint64_t Owner, JPEG_ENGINE **Taken)
 {
-    LARGE_INTEGER Limit;
+    const ULONGLONG Deadline = KeQueryInterruptTime() + 10000000ull * JPEG_WAIT_SECONDS;
 
-    Limit.QuadPart = -10000000ll * JPEG_WAIT_SECONDS;
     for (;;) {
         JPEG_ENGINE *Engine = NULL;
         NTSTATUS Status = STATUS_SUCCESS;
         BOOLEAN Pass;
+        LARGE_INTEGER Limit;
+        ULONGLONG Now;
 
         ExAcquireFastMutex(&g_Jpeg.Lock);
         if (g_Jpeg.Suspended) {
@@ -289,6 +290,11 @@ static NTSTATUS EngineTake(uint64_t Owner, JPEG_ENGINE **Taken)
             *Taken = Engine;
             return STATUS_SUCCESS;
         }
+        Now = KeQueryInterruptTime();
+        if (Now >= Deadline) {
+            return STATUS_DEVICE_BUSY;
+        }
+        Limit.QuadPart = -(LONGLONG)(Deadline - Now);
         Status = KeWaitForSingleObject(&g_Jpeg.Freed, UserRequest, UserMode, FALSE, &Limit);
         if (Status == STATUS_TIMEOUT) {
             return STATUS_DEVICE_BUSY;
@@ -445,7 +451,8 @@ static NTSTATUS Encode(JPEG_ENGINE *Engine, const JPEG_REQUEST *Request, const J
         CodecPadPlane(Input + Surface.ChromaOffset, Surface.ChromaStride, Rows->ChromaBytes, Rows->ChromaRows,
                       (Surface.Bytes - Surface.ChromaOffset) / Surface.ChromaStride, 2u);
     }
-    CodecMemorySync(&Engine->Input, 0u, Surface.Bytes);
+    RtlZeroMemory(Input + Surface.Bytes, 64u);
+    CodecMemorySync(&Engine->Input, 0u, Surface.Bytes + 64u);
 
     Job.Quality = Request->Quality;
     Job.RestartInterval = Request->RestartInterval;
@@ -608,14 +615,21 @@ static NTSTATUS DispatchControl(PDEVICE_OBJECT Device, PIRP Irp)
 /* No new jobs before sleep, and the running ones finish first. */
 static void SleepChanged(BOOLEAN Sleeping)
 {
-    uint32_t Users, i;
+    LARGE_INTEGER Freq, Start;
+    LONGLONG Limit;
+    uint32_t Users;
 
     ExAcquireFastMutex(&g_Jpeg.Lock);
     g_Jpeg.Suspended = Sleeping;
     Users = g_Jpeg.Users;
     ExReleaseFastMutex(&g_Jpeg.Lock);
     KeSetEvent(&g_Jpeg.Freed, IO_NO_INCREMENT, FALSE);
-    for (i = 0; Sleeping && Users != 0u && i < 5000u; i++) {
+    if (!Sleeping || Users == 0u) {
+        return;
+    }
+    Start = KeQueryPerformanceCounter(&Freq);
+    Limit = Freq.QuadPart * JPEG_WAIT_SECONDS;
+    while (Users != 0u && (KeQueryPerformanceCounter(NULL).QuadPart - Start.QuadPart) < Limit) {
         CodecSleep(1000u);
         ExAcquireFastMutex(&g_Jpeg.Lock);
         Users = g_Jpeg.Users;
@@ -678,15 +692,15 @@ static void Destroy(void)
     for (i = 0; i < JPEG_ENGINES; i++) {
         JPEG_ENGINE *Engine = &g_Jpeg.Engines[i];
 
-        if (Engine->Dead) {
-            continue;                                   /* it may still write: its memory is lost */
+        if (!Engine->Dead) {                            /* else it may still write: its memory is lost */
+            CodecMemoryDestroy(&Engine->Input);
+            CodecMemoryDestroy(&Engine->Output);
+            CodecStreamDestroy(&Engine->Stream);
         }
-        CodecMemoryDestroy(&Engine->Input);
-        CodecMemoryDestroy(&Engine->Output);
-        CodecStreamDestroy(&Engine->Stream);
         CodecClockDelete(&Engine->Clock);
         if (Engine->Registers != NULL) {
             MmUnmapIoSpace(Engine->Registers, JPEG_REG_BYTES);
+            Engine->Registers = NULL;
         }
     }
     CodecBlockClose(&g_Jpeg.Block);
@@ -709,6 +723,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
     uint32_t i;
 
     UNREFERENCED_PARAMETER(RegistryPath);
+    ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
     RtlZeroMemory(&g_Jpeg, sizeof(g_Jpeg));
     ExInitializeFastMutex(&g_Jpeg.Lock);
     KeInitializeEvent(&g_Jpeg.Freed, SynchronizationEvent, FALSE);
