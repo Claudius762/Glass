@@ -1219,6 +1219,8 @@ AppleAdtGpuIdentityCallback(
                     AppleAdtCompatListContains(propVal, propSize, "gpu,g17d")) {
                     id->T6050Variant = (uint32_t)'D';
                 } else if (AppleAdtCompatListContains(propVal, propSize, "gpu,t6050c") ||
+                           AppleAdtCompatListContains(propVal, propSize, "gpu,t6051c") ||
+                           AppleAdtCompatListContains(propVal, propSize, "gpu,t6051") ||
                            AppleAdtCompatListContains(propVal, propSize, "gpu,g17c")) {
                     id->T6050Variant = (uint32_t)'C';
                 } else if (AppleAdtCompatListContains(propVal, propSize, "gpu,t6050s") ||
@@ -1263,7 +1265,8 @@ AppleAdtQueryGpuIdentity(const uint8_t *buf, uint32_t size, APPLE_ADT_GPU_IDENTI
     /* T6050 SGX has one performance table per cluster (Aura kboot_gpu.c).
      * Use its table count only when the tree omits explicit topology.
      * Resolve after the walk so property ordering cannot override it. */
-    if (out->ChipId == 0x6050u && !out->GpuClusters && !out->T6050Variant &&
+    if ((out->ChipId == 0x6050u || out->ChipId == 0x6051u) &&
+        !out->GpuClusters && !out->T6050Variant &&
         (w.PerfStateTables == 2u || w.PerfStateTables == 4u || w.PerfStateTables == 8u))
         out->GpuClusters = w.PerfStateTables;
     return out->ChipId != 0u;
@@ -1306,6 +1309,8 @@ AppleAdtSelectAgxwProfileId(const APPLE_ADT_GPU_IDENTITY *id)
         if (id->T6050Variant == (uint32_t)'C' || id->GpuClusters >= 4u)
             return 19u; /* AGXW_PROFILE_T6050_C */
         return 18u;     /* AGXW_PROFILE_T6050_S */
+    case 0x6051u:
+        return 19u;     /* AGXW_PROFILE_T6050_C (M5 Max: j714c/j716c/j775c) */
     case 0x8152u: return 6u;  /* AGXW_PROFILE_J804 */
     default:      return 0u;
     }

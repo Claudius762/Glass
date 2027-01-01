@@ -440,6 +440,96 @@ static void verify_sdxc_dart_discovery(void)
     puts("ADT SDXC DART discovery: 5/5 cases passed");
 }
 
+static void verify_gpu_profile_selection(void)
+{
+    /* FM-ADT1: T6051 (M5 Max: j714c/j716c/j775c) via /chosen/chip-id = 0x6051 -> 19u (AGXW_PROFILE_T6050_C) */
+    {
+        struct tree t = {0};
+        APPLE_ADT_GPU_IDENTITY id;
+        node(&t, 1, 2);
+        prop(&t, "name", "device-tree", sizeof("device-tree"));
+        chosen_node(&t, 0x6051u);
+        node(&t, 2, 1);
+        prop(&t, "name", "arm-io", sizeof("arm-io"));
+        prop(&t, "compatible", "arm-io,t6051", sizeof("arm-io,t6051"));
+        node(&t, 1, 0);
+        prop(&t, "name", "sgx", sizeof("sgx"));
+
+        assert(AppleAdtQueryGpuIdentity(t.bytes, t.length, &id) == 1);
+        assert(id.ChipId == 0x6051u);
+        assert(AppleAdtSelectAgxwProfileId(&id) == 19u);
+    }
+
+    /* FM-ADT2: T6051 detected only via /arm-io/compatible ("arm-io,t6051") with no /chosen/chip-id */
+    {
+        struct tree t = {0};
+        APPLE_ADT_GPU_IDENTITY id;
+        node(&t, 1, 1);
+        prop(&t, "name", "device-tree", sizeof("device-tree"));
+        node(&t, 2, 1);
+        prop(&t, "name", "arm-io", sizeof("arm-io"));
+        prop(&t, "compatible", "arm-io,t6051", sizeof("arm-io,t6051"));
+        node(&t, 1, 0);
+        prop(&t, "name", "sgx", sizeof("sgx"));
+
+        assert(AppleAdtQueryGpuIdentity(t.bytes, t.length, &id) == 1);
+        assert(id.ChipId == 0x6051u);
+        assert(AppleAdtSelectAgxwProfileId(&id) == 19u);
+    }
+
+    /* FM-ADT3: T6051 with gpu,t6051c / perf-state-table-count = 4 */
+    {
+        struct tree t = {0};
+        APPLE_ADT_GPU_IDENTITY id;
+        node(&t, 1, 2);
+        prop(&t, "name", "device-tree", sizeof("device-tree"));
+        chosen_node(&t, 0x6051u);
+        node(&t, 2, 1);
+        prop(&t, "name", "arm-io", sizeof("arm-io"));
+        prop(&t, "compatible", "arm-io,t6051", sizeof("arm-io,t6051"));
+        node(&t, 3, 0);
+        prop(&t, "name", "sgx", sizeof("sgx"));
+        prop(&t, "compatible", "gpu,t6051c", sizeof("gpu,t6051c"));
+        prop_u32(&t, "perf-state-table-count", 4u);
+
+        assert(AppleAdtQueryGpuIdentity(t.bytes, t.length, &id) == 1);
+        assert(id.ChipId == 0x6051u);
+        assert(id.T6050Variant == (uint32_t)'C');
+        assert(AppleAdtSelectAgxwProfileId(&id) == 19u);
+    }
+
+    /* FM-ADT4: T6050 S/C/D, T8142 J813/J704, T6032 refusal, and NULL/unknown */
+    {
+        APPLE_ADT_GPU_IDENTITY id;
+        memset(&id, 0, sizeof(id));
+        id.ChipId = 0x6050u;
+        assert(AppleAdtSelectAgxwProfileId(&id) == 18u);
+        id.T6050Variant = (uint32_t)'C';
+        assert(AppleAdtSelectAgxwProfileId(&id) == 19u);
+        id.T6050Variant = (uint32_t)'D';
+        assert(AppleAdtSelectAgxwProfileId(&id) == 20u);
+
+        memset(&id, 0, sizeof(id));
+        id.ChipId = 0x6051u;
+        assert(AppleAdtSelectAgxwProfileId(&id) == 19u);
+
+        memset(&id, 0, sizeof(id));
+        id.ChipId = 0x8142u;
+        assert(AppleAdtSelectAgxwProfileId(&id) == 1u);
+        id.BoardIdValid = 1u;
+        id.BoardId = 0x22u;
+        assert(AppleAdtSelectAgxwProfileId(&id) == 17u);
+
+        memset(&id, 0, sizeof(id));
+        id.ChipId = 0x6032u;
+        assert(AppleAdtSelectAgxwProfileId(&id) == 0u);
+        id.ChipId = 0x9999u;
+        assert(AppleAdtSelectAgxwProfileId(&id) == 0u);
+        assert(AppleAdtSelectAgxwProfileId(NULL) == 0u);
+    }
+    puts("ADT GPU profile selection (incl. T6051 M5 Max): 4/4 cases passed");
+}
+
 int main(void)
 {
     static const char list[] = "other\0arm-io,t8112";
@@ -469,6 +559,7 @@ int main(void)
     verify_magsafe_hpm5_discovery();
     verify_t8152_ane_mmio_discovery();
     verify_sdxc_dart_discovery();
+    verify_gpu_profile_selection();
     assert(AppleAdtMapBytesForChip(0x8103u) == APPLE_ADT_MAP_BYTES_M1);
     assert(AppleAdtMapBytesForChip(0x8132u) == APPLE_ADT_MAP_BYTES_LARGE);
     assert(AppleAdtMapBytesForChip(0x6040u) == APPLE_ADT_MAP_BYTES_LARGE);

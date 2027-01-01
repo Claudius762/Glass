@@ -3069,7 +3069,11 @@ static int agx3_boot_set_pstate_cap(struct agxw_g17_boot *b, uint32_t cap_x100,
     desc.off_cap_b = rcl->pstate_cap_b;
     desc.off_cap_c = rcl->pstate_cap_c;
     desc.off_max_power = rcl->max_power;
-    desc.fallback_cap_a = 1200u;
+    desc.fallback_cap_a = b->config.g17p_regs != 0u
+                              ? 1000u
+                              : ((b->config.board_j704 != 0u || b->config.m5_graph != 0u)
+                                     ? 1300u
+                                     : 1200u);
     desc.fallback_max_power_mw = 0u;
     desc.clean_off = rcl->max_power & ~63u;
     desc.clean_len = 64u;
