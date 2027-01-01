@@ -801,7 +801,7 @@ AppleSmcGpioReadBoardDsd(
     PUCHAR reply;
     ULONG_PTR returned = 0;
     uint32_t pin = 0;
-    uint32_t mask = 0;
+    uint64_t mask = 0;
     uint32_t format = NTASI_SMCGPIO_KEY_FORMAT_GPIO;
     char formatText[16];
     size_t argumentsSize = 0;
@@ -812,6 +812,7 @@ AppleSmcGpioReadBoardDsd(
     PAGED_CODE();
 
     Context->MtpResetMask = 0;
+    Context->AllowedPinMask = NTASI_SMCGPIO_ALLOWED_MASK;
     Context->KeyFormat = NTASI_SMCGPIO_KEY_FORMAT_GPIO;
     reply = ExAllocatePool2(POOL_FLAG_PAGED, APPLE_SMCGPIO_DSD_REPLY_BYTES,
                             APPLE_SMCGPIO_POOL_TAG);
@@ -848,7 +849,6 @@ AppleSmcGpioReadBoardDsd(
                                               Argument));
 
     status = evalStatus;
-    Context->AllowedPinMask = NTASI_SMCGPIO_ALLOWED_MASK;
     if (NT_SUCCESS(status) &&
         ntasi_agx_dsd_parse_named_u32(
             output->Argument, argumentsSize, output->Count,
@@ -860,7 +860,7 @@ AppleSmcGpioReadBoardDsd(
     Context->MtpResetMaskStatus = status;
     if (NT_SUCCESS(status)) {
         Context->MtpResetMask = mask;
-        Context->AllowedPinMask |= (UINT64)mask;
+        Context->AllowedPinMask |= mask;
     }
     if (NT_SUCCESS(evalStatus)) {
         uint32_t stmPin = 0;
@@ -892,8 +892,8 @@ AppleSmcGpioReadBoardDsd(
 
     SMCGPIO_LOG(NT_SUCCESS(Context->MtpResetMaskStatus) ? DPFLTR_INFO_LEVEL
                                                         : DPFLTR_WARNING_LEVEL,
-                "multitouch reset pin from _DSD: %lu, mask %08lX (%08lX)\n",
-                (ULONG)pin, (ULONG)Context->MtpResetMask,
+                "multitouch reset pin from _DSD: %lu, mask %016llX (%08lX)\n",
+                (ULONG)pin, (unsigned long long)Context->MtpResetMask,
                 (ULONG)Context->MtpResetMaskStatus);
     SMCGPIO_LOG(DPFLTR_INFO_LEVEL,
                 "pin key format from _DSD: %s (%08lX)\n",
@@ -1088,6 +1088,7 @@ AppleSmcGpioPublishPinDiag(
         L"AppleSmcGpioPinDiagMtpResetDrives",
         L"AppleSmcGpioPinDiagMtpResetLastLevel",
         L"AppleSmcGpioPinDiagMtpResetMask",
+        L"AppleSmcGpioPinDiagMtpResetMaskHigh",
         L"AppleSmcGpioPinDiagMtpResetMaskStatus",
         L"AppleSmcGpioPinDiagKeyFormat",
         L"AppleSmcGpioPinDiagKeyFormatStatus",
@@ -1112,13 +1113,14 @@ AppleSmcGpioPublishPinDiag(
     values[5] = Context->PinWrites;
     values[6] = Context->MtpResetDrives;
     values[7] = Context->MtpResetLastLevel;
-    values[8] = Context->MtpResetMask;
-    values[9] = (ULONG)Context->MtpResetMaskStatus;
-    values[10] = Context->KeyFormat;
-    values[11] = (ULONG)Context->KeyFormatStatus;
-    values[12] = Context->ChargeLimitStored;
-    values[13] = Context->ChargeLimitPutBack;
-    values[14] = (ULONG)Context->ChargeLimitStatus;
+    values[8] = (ULONG)Context->MtpResetMask;
+    values[9] = (ULONG)(Context->MtpResetMask >> 32);
+    values[10] = (ULONG)Context->MtpResetMaskStatus;
+    values[11] = Context->KeyFormat;
+    values[12] = (ULONG)Context->KeyFormatStatus;
+    values[13] = Context->ChargeLimitStored;
+    values[14] = Context->ChargeLimitPutBack;
+    values[15] = (ULONG)Context->ChargeLimitStatus;
     status = WdfDeviceOpenRegistryKey(Context->Device, PLUGPLAY_REGKEY_DRIVER,
                                       KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES,
                                       &key);
@@ -2427,15 +2429,32 @@ AppleSmcGpioThermalPollOnce(
         }
     }
 
-    AppleSmcGpioPublishThermalRegistryLocked(Context, stateChanged);
-    PollOut->read_ok = gotTemp != FALSE;
-    PollOut->hot = *HotOut != FALSE;
-    PollOut->hotspot_decic = (int32_t)peakDeciC; /* the emergency keys count too */
-    PollOut->critical_streak = Context->ThermalCriticalStreak;
-    PollOut->fan_manual = Context->ThermalCurveActive ||
-                          (Context->FanUserManualMask | Context->FanKernelManualMask) != 0u;
-    PollOut->epoch = AppleSmcGpioGateSeen != NULL && AppleSmcGpioGateSeen->EpochActive != 0u;
-    PollOut->role_up = AppleSmcGpioWake.registered && !AppleSmcGpioWake.stuck;
+    {
+        BOOLEAN inStandby =
+            (AppleSmcGpioGateSeen != NULL && AppleSmcGpioGateSeen->EpochActive != 0u);
+        BOOLEAN displayOff =
+            (InterlockedCompareExchange(&Context->DisplayOff, 0, 0) != 0);
+
+        /*
+         * Avoid dirtying the registry hive (and waking NVMe/ANS via lazy flush)
+         * on routine cool polls during Modern Standby; still flush immediately
+         * on any state transition, elevated temperature, active fan curve, or
+         * whenever the display is on / outside a standby epoch.
+         */
+        if (stateChanged || !inStandby || !displayOff || *HotOut ||
+            Context->ThermalCriticalStreak != 0u || Context->ThermalCurveActive) {
+            AppleSmcGpioPublishThermalRegistryLocked(Context, stateChanged);
+        }
+
+        PollOut->read_ok = gotTemp != FALSE;
+        PollOut->hot = *HotOut != FALSE;
+        PollOut->hotspot_decic = (int32_t)peakDeciC; /* the emergency keys count too */
+        PollOut->critical_streak = Context->ThermalCriticalStreak;
+        PollOut->fan_manual = Context->ThermalCurveActive ||
+                              (Context->FanUserManualMask | Context->FanKernelManualMask) != 0u;
+        PollOut->epoch = inStandby != FALSE;
+        PollOut->role_up = AppleSmcGpioWake.registered && !AppleSmcGpioWake.stuck;
+    }
     AppleSmcGpioUnlock();
 }
 
@@ -2481,8 +2500,12 @@ AppleSmcGpioDisplayStateCallback(
     state = *(const ULONG *)Value;
     off = (state == 0u) ? 1 : 0;
     prev = InterlockedExchange(&context->DisplayOff, off);
-    if (off == 0 && prev != 0 && context->ThermalThreadStarted)
-        (VOID)KeSetEvent(&context->ThermalDisplayWakeEvent, IO_NO_INCREMENT, FALSE);
+    if (context->ThermalThreadStarted) {
+        if (off == 0 && prev != 0)
+            (VOID)KeSetEvent(&context->ThermalDisplayWakeEvent, IO_NO_INCREMENT, FALSE);
+        else if (off != 0 && prev == 0)
+            (VOID)KeClearEvent(&context->ThermalDisplayWakeEvent);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -2494,10 +2517,6 @@ AppleSmcGpioThermalThreadRoutine(
     PAPPLE_SMCGPIO_CONTEXT context = (PAPPLE_SMCGPIO_CONTEXT)StartContext;
     /* T8: no timer, no tolerance.  Never with EX_TIMER_HIGH_RESOLUTION. */
     PEX_TIMER timer = ExAllocateTimer(AppleSmcGpioThermalTimerFired, context, EX_TIMER_NO_WAKE);
-    PVOID waitObjs[2];
-
-    waitObjs[0] = &context->ThermalStopEvent;
-    waitObjs[1] = &context->ThermalDisplayWakeEvent;
 
     for (;;) {
         BOOLEAN hot = FALSE;
@@ -2507,14 +2526,15 @@ AppleSmcGpioThermalThreadRoutine(
         LARGE_INTEGER timeout;
         NTSTATUS waitStatus;
 
-        if (InterlockedCompareExchange(&context->DisplayOff, 0, 0) != 0) {
-            waitStatus = KeWaitForMultipleObjects(
-                2u, waitObjs, WaitAny, Executive, KernelMode, FALSE, NULL, NULL);
-            if (waitStatus == STATUS_WAIT_0)
-                break;
-            continue;
-        }
-
+        /*
+         * Always poll and let ntasi_smc_thermal_cadence() govern the wait:
+         * DisplayOff alone must never suspend thermal monitoring indefinitely
+         * (active-cooled desktops and clamshell laptops run sustained loads
+         * with the display off while awake).  When cool/idle during a SoC
+         * sleep epoch, EX_TIMER_NO_WAKE coalesces up to 30 s so Aura SoC
+         * sleep still engages cleanly; when hot, fan-active, or outside an
+         * epoch, active 1-2 s polling runs continuously.
+         */
         AppleSmcGpioThermalPollOnce(context, &hot, &emergencyShutdown, &poll);
         if (emergencyShutdown) {
             SMCGPIO_LOG(DPFLTR_ERROR_LEVEL,
@@ -2525,9 +2545,15 @@ AppleSmcGpioThermalThreadRoutine(
         cadence = ntasi_smc_thermal_cadence(&poll);
         timeout.QuadPart = -(LONGLONG)cadence.due_ms * 10000LL;
         if (timer != NULL && cadence.no_wake_ms != 0u) {
-            PVOID objects[2] = { &context->ThermalStopEvent, &context->ThermalPollEvent };
+            PVOID objects[3] = {
+                &context->ThermalStopEvent,
+                &context->ThermalPollEvent,
+                &context->ThermalDisplayWakeEvent
+            };
             EXT_SET_PARAMETERS parameters;
 
+            _Static_assert(RTL_NUMBER_OF(objects) <= THREAD_WAIT_OBJECTS,
+                           "thermal wait objects exceed THREAD_WAIT_OBJECTS");
             ExInitializeSetTimerParameters(&parameters);
             parameters.NoWakeTolerance = (LONGLONG)cadence.no_wake_ms * 10000LL;
             KeClearEvent(&context->ThermalPollEvent); /* a callback that beat the cancel */
@@ -2835,12 +2861,15 @@ AppleSmcGpioDiagIo(
         status = AppleSmcGpioEnsureSession(Context);
         if (!NT_SUCCESS(status))
             return AppleSmcGpioDiagResult(Context, status, TRUE);
-        for (pin = 0; pin < 32u; pin++) {
+        for (pin = 0; pin < NTASI_SMCGPIO_TOTAL_PINS; pin++) {
             uint32_t smcKey;
+            uint64_t allowedMask = Context->AllowedPinMask != 0
+                                       ? Context->AllowedPinMask
+                                       : NTASI_SMCGPIO_ALLOWED_MASK;
 
-            if ((Context->MtpResetMask & (1UL << pin)) == 0)
+            if ((Context->MtpResetMask & (UINT64_C(1) << pin)) == 0)
                 continue;
-            if (!ntasi_smcgpio_pin_allowed(pin) ||
+            if (!ntasi_smcgpio_pin_allowed_in_mask(pin, allowedMask) ||
                 ntasi_smcgpio_key_for_pin_format(pin, Context->KeyFormat,
                                                  &smcKey) != NTASI_SMCGPIO_OK)
                 return AppleSmcGpioDiagResult(Context,

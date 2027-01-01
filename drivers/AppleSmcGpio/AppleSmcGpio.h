@@ -62,7 +62,7 @@ typedef struct _APPLE_SMCGPIO_CONTEXT {
      * _DSD "ntasp,smc-gpio-pin-afe-reset", read at prepare; 0 = none), the
      * status of that read, pin drives and the last level (0 asserted,
      * 1 released; 0xFFFFFFFF until first use). */
-    UINT32 MtpResetMask;
+    UINT64 MtpResetMask;
     NTSTATUS MtpResetMaskStatus;
     UINT32 MtpResetDrives;
     UINT32 MtpResetLastLevel;

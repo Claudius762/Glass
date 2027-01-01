@@ -34,6 +34,9 @@ AppleSmcButtonsLinkClose(
     /* A re-open may land on a different owner; re-learn the key widths. */
     Link->PowerKeyWidth = 0;
     Link->LidKeyWidth = 0;
+    Link->PowerKeyState = NTASI_SMCBTN_KEY_UNKNOWN;
+    Link->LidKeyState = NTASI_SMCBTN_KEY_UNKNOWN;
+    Link->PowerKeyMissing = FALSE;
     Link->LidKeyMissing = FALSE;
 }
 
@@ -116,8 +119,27 @@ AppleSmcButtonsLinkQueryStatus(
     return Link->LastStatusStatus;
 }
 
+/*
+ * Classify a GET_KEY_INFO failure status.  AppleSmcGpio maps a live SMC
+ * command rejection (NTASI_SMC_SESSION_ERR_COMMAND, e.g. 0x84 key-not-found)
+ * exclusively to STATUS_UNSUCCESSFUL, while every transport, session, timeout,
+ * crash, protocol, or unpublished-controller error maps to a distinct status
+ * (STATUS_DEVICE_NOT_READY, STATUS_IO_TIMEOUT, STATUS_IO_DEVICE_ERROR,
+ * STATUS_DEVICE_HARDWARE_ERROR, STATUS_INVALID_DEVICE_REQUEST, etc.).
+ */
+static BOOLEAN
+AppleSmcButtonsStatusIsKeyNotFound(
+    NTSTATUS Status
+    )
+{
+    return (Status == STATUS_OBJECT_NAME_NOT_FOUND ||
+            Status == STATUS_NOT_FOUND ||
+            Status == STATUS_UNSUCCESSFUL) ? TRUE : FALSE;
+}
+
 /* Learn the firmware's width for "bHLD" once and cache it.  A key whose width
- * we cannot carry is refused rather than truncated. */
+ * we cannot carry is refused rather than truncated.  Genuine key absence is
+ * cached for the link lifetime; transient transport errors are never cached. */
 static NTSTATUS
 AppleSmcButtonsLinkLearnPowerWidth(
     PAPPLE_SMC_BUTTONS_LINK Link
@@ -130,18 +152,37 @@ AppleSmcButtonsLinkLearnPowerWidth(
 
     if (Link->PowerKeyWidth != 0)
         return STATUS_SUCCESS;
+    if (Link->PowerKeyState == NTASI_SMCBTN_KEY_ABSENT)
+        return STATUS_OBJECT_NAME_NOT_FOUND;
 
     RtlZeroMemory(&in, sizeof(in));
     in.Function = APPLE_SMCGPIO_DIAG_GET_KEY_INFO;
     RtlCopyMemory(in.Key, key, 4);
 
     status = AppleSmcButtonsLinkCall(Link, &in, &out);
-    if (!NT_SUCCESS(status))
+    if (!NT_SUCCESS(status)) {
+        if (AppleSmcButtonsStatusIsKeyNotFound(status)) {
+            ntasi_smcbtn_key_probe_update(&Link->PowerKeyState,
+                                          NTASI_SMCBTN_PROBE_NOT_FOUND);
+            Link->PowerKeyMissing =
+                (Link->PowerKeyState == NTASI_SMCBTN_KEY_ABSENT) ? TRUE : FALSE;
+            LINK_LOG(DPFLTR_INFO_LEVEL,
+                     "bHLD key absent on this Mac; disabling power-button polling\n");
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        ntasi_smcbtn_key_probe_update(&Link->PowerKeyState,
+                                      NTASI_SMCBTN_PROBE_TRANSIENT_ERR);
         return status;
-    if (out.KeySize == 0 || out.KeySize > APPLE_SMCGPIO_DIAG_MAX_READ)
+    }
+    if (out.KeySize == 0 || out.KeySize > APPLE_SMCGPIO_DIAG_MAX_READ) {
+        ntasi_smcbtn_key_probe_update(&Link->PowerKeyState,
+                                      NTASI_SMCBTN_PROBE_BAD_WIDTH);
         return STATUS_INVALID_DEVICE_STATE;
+    }
 
     Link->PowerKeyWidth = (UCHAR)out.KeySize;
+    ntasi_smcbtn_key_probe_update(&Link->PowerKeyState, NTASI_SMCBTN_PROBE_OK);
+    Link->PowerKeyMissing = FALSE;
     return STATUS_SUCCESS;
 }
 
@@ -207,7 +248,7 @@ AppleSmcButtonsLinkLearnLidWidth(
 
     if (Link->LidKeyWidth != 0)
         return STATUS_SUCCESS;
-    if (Link->LidKeyMissing)
+    if (Link->LidKeyState == NTASI_SMCBTN_KEY_ABSENT)
         return STATUS_OBJECT_NAME_NOT_FOUND;
 
     RtlZeroMemory(&in, sizeof(in));
@@ -216,15 +257,28 @@ AppleSmcButtonsLinkLearnLidWidth(
 
     status = AppleSmcButtonsLinkCall(Link, &in, &out);
     if (!NT_SUCCESS(status)) {
-        Link->LidKeyMissing = TRUE;
+        if (AppleSmcButtonsStatusIsKeyNotFound(status)) {
+            ntasi_smcbtn_key_probe_update(&Link->LidKeyState,
+                                          NTASI_SMCBTN_PROBE_NOT_FOUND);
+            Link->LidKeyMissing =
+                (Link->LidKeyState == NTASI_SMCBTN_KEY_ABSENT) ? TRUE : FALSE;
+            LINK_LOG(DPFLTR_INFO_LEVEL,
+                     "MSLD key absent on this Mac; disabling lid polling\n");
+            return STATUS_OBJECT_NAME_NOT_FOUND;
+        }
+        ntasi_smcbtn_key_probe_update(&Link->LidKeyState,
+                                      NTASI_SMCBTN_PROBE_TRANSIENT_ERR);
         return status;
     }
     if (out.KeySize == 0 || out.KeySize > APPLE_SMCGPIO_DIAG_MAX_READ) {
-        Link->LidKeyMissing = TRUE;
+        ntasi_smcbtn_key_probe_update(&Link->LidKeyState,
+                                      NTASI_SMCBTN_PROBE_BAD_WIDTH);
         return STATUS_INVALID_DEVICE_STATE;
     }
 
     Link->LidKeyWidth = (UCHAR)out.KeySize;
+    ntasi_smcbtn_key_probe_update(&Link->LidKeyState, NTASI_SMCBTN_PROBE_OK);
+    Link->LidKeyMissing = FALSE;
     return STATUS_SUCCESS;
 }
 
