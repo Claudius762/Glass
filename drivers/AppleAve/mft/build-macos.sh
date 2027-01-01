@@ -31,6 +31,7 @@ fi
     -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
     "${SCRIPT_DIR}/mft-probe.cpp" \
     -o "${OUT_DIR}/mft-probe.exe" \
+    -Wl,--no-insert-timestamp \
     -static-libgcc -static-libstdc++ \
     -lmfplat -lmfuuid -lole32 -luuid
 
@@ -38,6 +39,7 @@ fi
     -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 \
     "${SCRIPT_DIR}/mft-client-test.cpp" \
     -o "${OUT_DIR}/mft-client-test.exe" \
+    -Wl,--no-insert-timestamp \
     -static-libgcc -static-libstdc++ \
     -lmfplat -lmfuuid -lstrmiids -lole32 -loleaut32 -luuid -ldxgi
 
