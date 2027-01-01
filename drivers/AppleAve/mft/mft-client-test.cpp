@@ -466,8 +466,9 @@ struct Client {
             n++;
         }
         size_t want = frames.size() + 1;
-        return count == 0 || Check(Pump([&] { return frames.size() >= want || (!frames.empty() && frames.back().time == (n - 1) * 333333); }) ||
-                                   !frames.empty(), "no output arrives", frames.size());
+        return count == 0 || Check(Pump([&] {
+            return frames.size() >= want || (!frames.empty() && frames.back().time == (n - 1) * 333333);
+        }), "no output arrives", frames.size());
     }
     bool Drain()
     {
