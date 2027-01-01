@@ -609,6 +609,104 @@ NTSTATUS CodecToProgram(uint64_t Target, uint32_t TargetStride, const UCHAR *Sou
     return STATUS_SUCCESS;
 }
 
+#define CODEC_ACL_TAG           'cdoC'
+
+static VOID CodecApplyLpacDeviceDacl(PDEVICE_OBJECT DevObj)
+{
+    /* Apply a protected DACL granting SY/BA full access and AU/AC/LPAC
+     * (S-1-15-2-2, ALL RESTRICTED APPLICATION PACKAGES) RW access so sandboxed
+     * callers can open the codec device without relying on the limited WDM
+     * SDDL alias table in IoCreateDeviceSecure / wdmsec.lib. */
+    SID_IDENTIFIER_AUTHORITY NtAuth = SECURITY_NT_AUTHORITY;
+    SID_IDENTIFIER_AUTHORITY AppPkgAuth = { { 0, 0, 0, 0, 0, 15 } };
+    UCHAR SidSy[SECURITY_MAX_SID_SIZE];
+    UCHAR SidBa[SECURITY_MAX_SID_SIZE];
+    UCHAR SidAu[SECURITY_MAX_SID_SIZE];
+    UCHAR SidAc[SECURITY_MAX_SID_SIZE];
+    UCHAR SidLpac[SECURITY_MAX_SID_SIZE];
+    PSID Sids[5] = {
+        (PSID)SidSy, (PSID)SidBa, (PSID)SidAu, (PSID)SidAc, (PSID)SidLpac
+    };
+    ACCESS_MASK Masks[5] = {
+        FILE_ALL_ACCESS,
+        FILE_ALL_ACCESS,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE
+    };
+    ULONG AclLen, i;
+    PACL Dacl;
+    SECURITY_DESCRIPTOR Sd;
+    NTSTATUS Status;
+
+    RtlZeroMemory(SidSy, sizeof(SidSy));
+    RtlZeroMemory(SidBa, sizeof(SidBa));
+    RtlZeroMemory(SidAu, sizeof(SidAu));
+    RtlZeroMemory(SidAc, sizeof(SidAc));
+    RtlZeroMemory(SidLpac, sizeof(SidLpac));
+
+    if (!NT_SUCCESS(RtlInitializeSid((PSID)SidSy, &NtAuth, 1))) {
+        return;
+    }
+    *RtlSubAuthoritySid((PSID)SidSy, 0) = SECURITY_LOCAL_SYSTEM_RID;
+
+    if (!NT_SUCCESS(RtlInitializeSid((PSID)SidBa, &NtAuth, 2))) {
+        return;
+    }
+    *RtlSubAuthoritySid((PSID)SidBa, 0) = SECURITY_BUILTIN_DOMAIN_RID;
+    *RtlSubAuthoritySid((PSID)SidBa, 1) = DOMAIN_ALIAS_RID_ADMINS;
+
+    if (!NT_SUCCESS(RtlInitializeSid((PSID)SidAu, &NtAuth, 1))) {
+        return;
+    }
+    *RtlSubAuthoritySid((PSID)SidAu, 0) = SECURITY_AUTHENTICATED_USER_RID;
+
+    if (!NT_SUCCESS(RtlInitializeSid((PSID)SidAc, &AppPkgAuth, 2))) {
+        return;
+    }
+    *RtlSubAuthoritySid((PSID)SidAc, 0) = 2u; /* SECURITY_APP_PACKAGE_BASE_RID */
+    *RtlSubAuthoritySid((PSID)SidAc, 1) = 1u; /* S-1-15-2-1 (AC) */
+
+    if (!NT_SUCCESS(RtlInitializeSid((PSID)SidLpac, &AppPkgAuth, 2))) {
+        return;
+    }
+    *RtlSubAuthoritySid((PSID)SidLpac, 0) = 2u; /* SECURITY_APP_PACKAGE_BASE_RID */
+    *RtlSubAuthoritySid((PSID)SidLpac, 1) = 2u; /* S-1-15-2-2 (LPAC) */
+
+    AclLen = (ULONG)sizeof(ACL);
+    for (i = 0u; i < 5u; i++) {
+        AclLen += (ULONG)sizeof(ACCESS_ALLOWED_ACE) - (ULONG)sizeof(ULONG) + RtlLengthSid(Sids[i]);
+    }
+    AclLen = (AclLen + 3u) & ~3u;
+
+    Dacl = (PACL)ExAllocatePool2(POOL_FLAG_PAGED, AclLen, CODEC_ACL_TAG);
+    if (Dacl == NULL) {
+        return;
+    }
+
+    Status = RtlCreateAcl(Dacl, AclLen, ACL_REVISION);
+    for (i = 0u; NT_SUCCESS(Status) && i < 5u; i++) {
+        Status = RtlAddAccessAllowedAce(Dacl, ACL_REVISION, Masks[i], Sids[i]);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RtlCreateSecurityDescriptor(&Sd, SECURITY_DESCRIPTOR_REVISION);
+    }
+    if (NT_SUCCESS(Status)) {
+        Status = RtlSetDaclSecurityDescriptor(&Sd, TRUE, Dacl, FALSE);
+    }
+    if (NT_SUCCESS(Status)) {
+        HANDLE Handle = NULL;
+
+        Sd.Control |= SE_DACL_PROTECTED;
+        Status = ObOpenObjectByPointer(DevObj, OBJ_KERNEL_HANDLE, NULL, WRITE_DAC, NULL, KernelMode, &Handle);
+        if (NT_SUCCESS(Status)) {
+            (void)ZwSetSecurityObject(Handle, DACL_SECURITY_INFORMATION, &Sd);
+            ZwClose(Handle);
+        }
+    }
+    ExFreePoolWithTag(Dacl, CODEC_ACL_TAG);
+}
+
 NTSTATUS CodecDeviceCreate(PDRIVER_OBJECT Driver, PCWSTR Name, PCWSTR Link, ULONG Type, const GUID *Class,
                            PDEVICE_OBJECT *Device)
 {
@@ -617,14 +715,15 @@ NTSTATUS CodecDeviceCreate(PDRIVER_OBJECT Driver, PCWSTR Name, PCWSTR Link, ULON
 
     RtlInitUnicodeString(&NameString, Name);
     RtlInitUnicodeString(&LinkString, Link);
-    /* System, administrators, users, AppContainer, and LPAC sandboxed apps. */
-    RtlInitUnicodeString(&Access, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GA;;;S-1-15-2-2)");
+    /* System, administrators, users and AppContainer; LPAC is added post-create via DACL. */
+    RtlInitUnicodeString(&Access, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)(A;;GRGW;;;AC)");
     Status = IoCreateDeviceSecure(Driver, 0u, &NameString, Type, FILE_DEVICE_SECURE_OPEN, FALSE, &Access, Class,
                                   Device);
     if (!NT_SUCCESS(Status)) {
         *Device = NULL;
         return Status;
     }
+    CodecApplyLpacDeviceDacl(*Device);
     Status = IoCreateSymbolicLink(&LinkString, &NameString);
     if (!NT_SUCCESS(Status)) {
         IoDeleteDevice(*Device);
