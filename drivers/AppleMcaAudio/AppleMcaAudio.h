@@ -492,9 +492,13 @@ typedef struct _NTASI_MCA_ADAPTER {
     ULONG               AdtChipId;
     CHAR                Board[NTASI_SGV2_BOARD_MAX];
     BOOLEAN             BoardValid;
+    BOOLEAN             SpeakerBoardVerified;
     const struct ntasi_tas2764_amp_desc *Tas2764Amps;
     ULONG               Tas2764AmpCount;
     struct ntasi_mca_capture_desc SenseDesc;
+    struct ntasi_mca_render_desc  RenderDesc;
+    struct ntasi_spksafe_globals  SafetyGlobals;
+    struct ntasi_spksafe_speaker_cfg SafetySpeakers[NTASI_SPKSAFE_SPEAKER_COUNT];
     UCHAR               UnitIdSha256[NTASI_SGV2_UNIT_ID_BYTES];
     BOOLEAN             UnitIdValid;
     ULONG               SpeakerId;
@@ -636,6 +640,7 @@ typedef struct _NTASI_MCA_ADAPTER {
      * runs over it. */
     SHORT              *SenseBlock;
     ULONG               SenseBlockFrames;
+    ULONG               SenseBlockChannels;
     ULONG               SenseBlocksSubmitted;
     BOOLEAN             SafetyArmed;
 
@@ -673,18 +678,16 @@ typedef struct _NTASI_MCA_ADAPTER {
 static __forceinline const struct ntasi_tas2764_amp_desc *
 AppleMcaTas2764Amps(const NTASI_MCA_ADAPTER *Adapter)
 {
-    return (Adapter != NULL && Adapter->Tas2764Amps != NULL)
-               ? Adapter->Tas2764Amps
-               : ntasi_tas2764_j414s_amps;
+    return (Adapter != NULL) ? Adapter->Tas2764Amps : NULL;
 }
 
 static __forceinline ULONG
 AppleMcaTas2764AmpCount(const NTASI_MCA_ADAPTER *Adapter)
 {
-    return (Adapter != NULL && Adapter->Tas2764AmpCount != 0u &&
+    return (Adapter != NULL && Adapter->Tas2764Amps != NULL &&
             Adapter->Tas2764AmpCount <= NTASI_TAS2764_J414S_AMP_COUNT)
                ? Adapter->Tas2764AmpCount
-               : NTASI_TAS2764_J414S_AMP_COUNT;
+               : 0u;
 }
 
 /* ---- AppleMcaHw.c: MMIO / PMGR / GPIO / I2C ---------------------------- */
@@ -724,7 +727,8 @@ NTSTATUS AppleMcaAmpOutputEnableAll(PNTASI_MCA_ADAPTER Adapter,
 NTSTATUS AppleMcaAmpOutputEnableT8103(PNTASI_MCA_ADAPTER Adapter);
 /* ACTIVE -> MUTE.  Takes no token, deliberately. */
 NTSTATUS AppleMcaAmpOutputDisableAll(PNTASI_MCA_ADAPTER Adapter);
-/* Caller holds HwLock. A failed mute enters the hardware fault path. */
+/* Caller holds HwLock. Unified mute (TAS5770L + SN012776) at DVC_LOCKED. */
+NTSTATUS AppleMcaAmpMuteLocked(PNTASI_MCA_ADAPTER Adapter);
 NTSTATUS AppleMcaAmpMuteT8103Locked(PNTASI_MCA_ADAPTER Adapter);
 /* Caller holds HwLock and has validated the J313 audible grant. */
 NTSTATUS AppleMcaAmpApplyT8103CeilingLocked(PNTASI_MCA_ADAPTER Adapter);
@@ -805,6 +809,7 @@ NTSTATUS AppleMcaDmaConnectRenderPort(PNTASI_MCA_ADAPTER Adapter,
                                       PNTASI_MCA_RENDER Ren,
                                       struct ntasi_mca_render_auth Auth);
 NTSTATUS AppleMcaDmaConnectRenderPortT8103(PNTASI_MCA_ADAPTER Adapter);
+VOID     AppleMcaDmaDisconnectRenderPortLocked(PNTASI_MCA_ADAPTER Adapter);
 VOID     AppleMcaDmaDisconnectRenderPortT8103(PNTASI_MCA_ADAPTER Adapter);
 /* Takes no token.  Silencing must never depend on being allowed to drive. */
 VOID     AppleMcaDmaStopRender(PNTASI_MCA_ADAPTER Adapter);
@@ -822,7 +827,8 @@ VOID     AppleMcaRenderStop(PNTASI_MCA_ADAPTER Adapter);
 NTSTATUS AppleMcaHeadphoneStart(PNTASI_MCA_ADAPTER Adapter, ULONG SampleRate);
 VOID     AppleMcaHeadphoneStop(PNTASI_MCA_ADAPTER Adapter);
 VOID     AppleMcaWakeCaptureTimer(PNTASI_MCA_ADAPTER Adapter);
-/* Sync T8103 hardware pin/amp audible state with the speakerguardd v2 lease (PASSIVE_LEVEL). */
+/* Sync hardware pin/amp audible state with the speakerguardd v2 lease (PASSIVE_LEVEL). */
+NTSTATUS AppleMcaRenderSyncAudible(PNTASI_MCA_ADAPTER Adapter);
 NTSTATUS AppleMcaRenderSyncAudibleT8103(PNTASI_MCA_ADAPTER Adapter);
 /* Called from AppleMcaDmaQueueRenderPeriod with CaptureLock held. */
 VOID     AppleMcaRenderFillPeriodLocked(PNTASI_MCA_ADAPTER Adapter,

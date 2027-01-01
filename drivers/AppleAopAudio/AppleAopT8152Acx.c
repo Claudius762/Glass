@@ -436,10 +436,17 @@ static NTSTATUS T8152PopulateFormatList(PNTASI_AOP_T8152_STATE State,
         break;
 
     case NtasiT8152StreamSpkr:
-        if (State->Prof.Board == NtasiAopBoardJ813) {
-            /* T8142: 4 (J813) or 6 (J815) distinct speaker lanes fed by sgv2_apo.dll. */
+        if (State->SpeakerguardRequiredReg != 0u) {
+            /*
+             * When speakerguardd v2 is required (both T8142 and T8152/J804),
+             * expose the physical per-amp speaker channel count (4 on J813,
+             * 6 on J804/J815/J704) fed by sgv2_apo.dll so the endpoint format
+             * matches SGv2 provisioning channels.
+             */
             WORD spkrCh = (WORD)State->Prof.SpkrSlots;
-            DWORD spkrMask = (spkrCh == NTASI_T8142_J815_SPKR_SLOTS) ? mask51 : maskQuad;
+            DWORD spkrMask = (spkrCh == NTASI_T8142_J815_SPKR_SLOTS) ? mask51
+                           : (spkrCh == NTASI_T8142_SPKR_SLOTS) ? maskQuad
+                           : maskStereo;
             status = T8152AddFormat(Device, List, spkrCh, 32u, 24u, spkrMask, FALSE, TRUE);
             if (NT_SUCCESS(status))
                 status = T8152AddFormat(Device, List, spkrCh, 32u, 32u, spkrMask, FALSE, FALSE);
@@ -450,7 +457,7 @@ static NTSTATUS T8152PopulateFormatList(PNTASI_AOP_T8152_STATE State,
             if (NT_SUCCESS(status))
                 status = T8152AddFormat(Device, List, spkrCh, 16u, 16u, spkrMask, FALSE, FALSE);
         } else {
-            /* J804: Stereo 48 kHz: 32-bit (24 valid) default, 32/32 PCM, 32-bit float, 24/24, 16/16. */
+            /* Non-speakerguard bench mode: Stereo 48 kHz. */
             status = T8152AddFormat(Device, List, 2u, 32u, 24u, maskStereo, FALSE, TRUE);
             if (NT_SUCCESS(status))
                 status = T8152AddFormat(Device, List, 2u, 32u, 32u, maskStereo, FALSE, FALSE);
@@ -926,7 +933,7 @@ static NTSTATUS T8152EvtCircuitCreateStream(WDFDEVICE Device, ACXCIRCUIT Circuit
                 return STATUS_NOT_SUPPORTED;
             }
         } else if (kind == NtasiT8152StreamSpkr) {
-            ULONG wantCh = (st->Prof.Board == NtasiAopBoardJ813) ? st->Prof.SpkrSlots : 2u;
+            ULONG wantCh = (st->SpeakerguardRequiredReg != 0u) ? st->Prof.SpkrSlots : 2u;
             BOOLEAN ok = (channels == wantCh) &&
                          ((isPcm && (bits == 16u || bits == 24u || bits == 32u)) ||
                           (isFloat && bits == 32u));
@@ -1114,11 +1121,12 @@ static NTSTATUS T8152CreateOneCircuit(PNTASI_AOP_T8152_STATE State,
 
     /*
      * Populate the built-in RAW data format list on endpoints that do not
-     * require an EFX protection APO.  J813 speakers route through speakerguardd's
+     * require an EFX protection APO.  Whenever speakerguardd v2 is required
+     * (J804 and J813/J815/J704), speakers route through speakerguardd's
      * DEFAULT-mode EFX APO (matching AppleMcaAcxRender.c), so leaving RAW empty
      * prevents clients from bypassing the protection APO via RAW mode.
      */
-    if (!(State->Prof.Board == NtasiAopBoardJ813 && Kind == NtasiT8152StreamSpkr)) {
+    if (!(Kind == NtasiT8152StreamSpkr && State->SpeakerguardRequiredReg != 0u)) {
         ACXDATAFORMATLIST rawList = AcxPinGetRawDataFormatList(pins[0]);
         if (rawList != NULL) {
             status = T8152PopulateFormatList(State, Kind, rawList);
