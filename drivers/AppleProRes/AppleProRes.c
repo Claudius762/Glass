@@ -112,16 +112,18 @@ static NTSTATUS EngineOn(void)
 /* Only an engine that was really off cannot write to its buffers any more. */
 static void EngineOff(BOOLEAN Hung)
 {
-    NTSTATUS Status;
+    NTSTATUS Status = STATUS_SUCCESS;
 
     Write(PRORES_INT_ENABLE, 0u);
     Write(PRORES_MODE, PRORES_MODE_OFF);
     if (Hung) {
         CodecStreamCut(&g_ProRes.Stream);
-        (void)CodecPowerReset(&g_ProRes.Block);
+        Status = CodecPowerReset(&g_ProRes.Block);
     }
-    CodecDartStop(&g_ProRes.Block, 1u << g_ProRes.Stream.Number);
-    Status = CodecPowerSet(&g_ProRes.Block, APPLE_PMGR_PS_PWRGATE);
+    if (NT_SUCCESS(Status)) {
+        CodecDartStop(&g_ProRes.Block, 1u << g_ProRes.Stream.Number);
+        Status = CodecPowerSet(&g_ProRes.Block, APPLE_PMGR_PS_PWRGATE);
+    }
     if (!NT_SUCCESS(Status)) {
         ExAcquireFastMutex(&g_ProRes.Lock);
         g_ProRes.Broken = TRUE;
@@ -234,12 +236,13 @@ static NTSTATUS EngineRun(uint32_t JobBytes, BOOLEAN Encoding, BOOLEAN *Hung, PR
  */
 static NTSTATUS EngineTake(void)
 {
-    LARGE_INTEGER Limit;
+    const ULONGLONG Deadline = KeQueryInterruptTime() + 10000000ull * PRORES_WAIT_SECONDS;
 
-    Limit.QuadPart = -10000000ll * PRORES_WAIT_SECONDS;
     for (;;) {
         NTSTATUS Status = STATUS_SUCCESS;
         BOOLEAN Taken = FALSE;
+        LARGE_INTEGER Limit;
+        ULONGLONG Now;
 
         ExAcquireFastMutex(&g_ProRes.Lock);
         if (g_ProRes.Suspended) {
@@ -260,6 +263,11 @@ static NTSTATUS EngineTake(void)
         if (Taken) {
             return STATUS_SUCCESS;
         }
+        Now = KeQueryInterruptTime();
+        if (Now >= Deadline) {
+            return STATUS_DEVICE_BUSY;
+        }
+        Limit.QuadPart = -(LONGLONG)(Deadline - Now);
         Status = KeWaitForSingleObject(&g_ProRes.Freed, UserRequest, UserMode, FALSE, &Limit);
         if (Status == STATUS_TIMEOUT) {
             return STATUS_DEVICE_BUSY;
@@ -554,15 +562,21 @@ static NTSTATUS DispatchControl(PDEVICE_OBJECT Device, PIRP Irp)
 /* No new jobs before sleep, and the running one finishes first. */
 static void SleepChanged(BOOLEAN Sleeping)
 {
+    LARGE_INTEGER Freq, Start;
+    LONGLONG Limit;
     BOOLEAN Busy;
-    uint32_t i;
 
     ExAcquireFastMutex(&g_ProRes.Lock);
     g_ProRes.Suspended = Sleeping;
     Busy = g_ProRes.Busy;
     ExReleaseFastMutex(&g_ProRes.Lock);
     KeSetEvent(&g_ProRes.Freed, IO_NO_INCREMENT, FALSE);
-    for (i = 0; Sleeping && Busy && i < 5000u; i++) {
+    if (!Sleeping || !Busy) {
+        return;
+    }
+    Start = KeQueryPerformanceCounter(&Freq);
+    Limit = Freq.QuadPart * PRORES_WAIT_SECONDS;
+    while (Busy && (KeQueryPerformanceCounter(NULL).QuadPart - Start.QuadPart) < Limit) {
         CodecSleep(1000u);
         ExAcquireFastMutex(&g_ProRes.Lock);
         Busy = g_ProRes.Busy;
@@ -686,6 +700,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT Driver, PUNICODE_STRING RegistryPath)
     NTSTATUS Status;
 
     UNREFERENCED_PARAMETER(RegistryPath);
+    ExInitializeDriverRuntime(DrvRtPoolNxOptIn);
     RtlZeroMemory(&g_ProRes, sizeof(g_ProRes));
     ExInitializeFastMutex(&g_ProRes.Lock);
     KeInitializeEvent(&g_ProRes.Freed, SynchronizationEvent, FALSE);

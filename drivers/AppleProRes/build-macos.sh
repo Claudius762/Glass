@@ -57,7 +57,7 @@ flags=(
     /clang:-Wno-extra-tokens
     /clang:-Wno-static-in-inline
     /clang:-Wno-microsoft-include
-    /D_ARM64_ /DARM64 /D_WIN64 /D_KERNEL_MODE
+    /D_ARM64_ /DARM64 /D_WIN64 /D_KERNEL_MODE /DPOOL_NX_OPTIN=1
     /DNTDDI_VERSION=0x0A000010 /D_WIN32_WINNT=0x0A00
 )
 
