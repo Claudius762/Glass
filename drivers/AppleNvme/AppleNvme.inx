@@ -10,7 +10,7 @@ Provider = %ProviderName%
 ; kernel debugger. The .sys bytes change, so the version must move -- dism
 ; keeps the old image when the DriverVer matches, and this project has already
 ; shipped two different AppleDart.sys files under one version.
-DriverVer = 12/27/2026,0.27.12.5
+DriverVer = 12/29/2026,0.27.13.1
 CatalogFile = AppleNvme.cat
 PnpLockdown = 1
 
@@ -128,23 +128,30 @@ LoadOrderGroup = "SCSI Miniport"
 ServiceBinary = %13%\AppleNvme.sys
 AddReg = AppleNvme_Sart4_Parameters
 
+; $DRIVER_PARAMETER_FLAGS$ is sealed by the package builder:
+;   0x00000000 (overwrite) for read-only validation packages so installing one
+;     always enforces readonly=1;
+;   0x00000002 (FLG_ADDREG_NOCLOBBER) for standard and internal-boot packages
+;     so driver upgrades preserve operator-configured DriverParameter tokens
+;     such as hiber=1, write_ranges=..., and qd=N while still writing the
+;     default profile on a fresh install.
 [AppleNvme_T8015_Parameters]
-HKR,"Parameters\Device","DriverParameter",0x00000000,"profile=t8015;sart=0$READONLY_PARAMETER$"
+HKR,"Parameters\Device","DriverParameter",$DRIVER_PARAMETER_FLAGS$,"profile=t8015;sart=0$READONLY_PARAMETER$"
 HKR,"Parameters\Device","UncachedExtAlignment",0x00010001,14
 HKR,"Parameters","BusType",0x00010001,17
 
 [AppleNvme_Sart2_Parameters]
-HKR,"Parameters\Device","DriverParameter",0x00000000,"profile=modern;sart=2$READONLY_PARAMETER$"
+HKR,"Parameters\Device","DriverParameter",$DRIVER_PARAMETER_FLAGS$,"profile=modern;sart=2$READONLY_PARAMETER$"
 HKR,"Parameters\Device","UncachedExtAlignment",0x00010001,14
 HKR,"Parameters","BusType",0x00010001,17
 
 [AppleNvme_Sart3_Parameters]
-HKR,"Parameters\Device","DriverParameter",0x00000000,"profile=modern;sart=3$READONLY_PARAMETER$"
+HKR,"Parameters\Device","DriverParameter",$DRIVER_PARAMETER_FLAGS$,"profile=modern;sart=3$READONLY_PARAMETER$"
 HKR,"Parameters\Device","UncachedExtAlignment",0x00010001,14
 HKR,"Parameters","BusType",0x00010001,17
 
 [AppleNvme_Sart4_Parameters]
-HKR,"Parameters\Device","DriverParameter",0x00000000,"profile=modern;sart=4$READONLY_PARAMETER$"
+HKR,"Parameters\Device","DriverParameter",$DRIVER_PARAMETER_FLAGS$,"profile=modern;sart=4$READONLY_PARAMETER$"
 HKR,"Parameters\Device","UncachedExtAlignment",0x00010001,14
 HKR,"Parameters","BusType",0x00010001,17
 
