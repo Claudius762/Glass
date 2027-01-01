@@ -53,10 +53,13 @@
 #define PROCESSOR_PROGRAM_BASE  0x100000u       /* where the program thinks it is */
 #define PROCESSOR_PROGRAM_BYTES 0x080000u
 #define PROCESSOR_DATA          0x080000u
+#define PROCESSOR_DATA_BYTES    0x080000u       /* 0x080000..0x0fffff processor data SRAM */
+#define PROCESSOR_RESULT_OFFSET 0x080030u       /* result ring offset from PROCESSOR_DATA */
+#define PROCESSOR_RESULT_SIZE   0x080034u       /* result ring size in 32-bit words */
 #define PROCESSOR_MOOD          0x080038u
 #define PROCESSOR_MOOD_LIVE     0x4556494cu
 #define PROCESSOR_MOOD_STARTED  0x52415453u
-#define PROCESSOR_RESULTS       0x083a00u
+#define PROCESSOR_RESULTS       0x083a00u       /* fallback if header words are zero */
 #define PROCESSOR_RESULT_WORDS  0x200u
 #define PROCESSOR_START         0x100028u
 #define PROCESSOR_READY(n)      (0x100058u + 4u * (n))
@@ -226,6 +229,8 @@ typedef struct _SCALER_DRIVER {
     LONGLONG OffSince;
     uint32_t JobWrite;          /* ring pointers */
     uint32_t ResultRead;
+    uint32_t ResultsOffset;     /* processor SRAM offset of result ring */
+    uint32_t ResultWords;       /* result ring size in 32-bit words */
     uint32_t Number;
 
     /* Lock guards the flags and Info. Whoever set Busy owns everything above. */
@@ -386,6 +391,23 @@ static NTSTATUS ProcessorStart(void)
     if (!WaitForStarted()) {
         return STATUS_IO_TIMEOUT;
     }
+    {
+        const uint32_t ResultOffset = Read(ScalerWindowProcessor, PROCESSOR_RESULT_OFFSET);
+        const uint32_t ResultWords = Read(ScalerWindowProcessor, PROCESSOR_RESULT_SIZE);
+
+        if (ResultOffset == 0u && ResultWords == 0u) {
+            g_Scaler.ResultsOffset = PROCESSOR_RESULTS;
+            g_Scaler.ResultWords = PROCESSOR_RESULT_WORDS;
+        } else if (ResultWords < RESULT_WORDS || ResultWords > PROCESSOR_DATA_BYTES / 4u ||
+                   (ResultOffset & 3u) != 0u || ResultOffset < 0x40u ||
+                   ResultOffset > PROCESSOR_DATA_BYTES - ResultWords * 4u ||
+                   PROCESSOR_DATA + PROCESSOR_DATA_BYTES > g_Scaler.Soc->Bytes[ScalerWindowProcessor]) {
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        } else {
+            g_Scaler.ResultsOffset = PROCESSOR_DATA + ResultOffset;
+            g_Scaler.ResultWords = ResultWords;
+        }
+    }
     g_Scaler.JobWrite = QueueRead(QUEUE_JOB_WRITE);
     g_Scaler.ResultRead = QueueRead(QUEUE_RESULT_READ);
     g_Scaler.Number = 0u;
@@ -539,10 +561,10 @@ static NTSTATUS EngineRun(SCALER_REPLY *Reply)
     RtlZeroMemory(Result, sizeof(Result));
     if (Done) {
         for (i = 0; i < RESULT_WORDS; i++) {
-            Result[i] = Read(ScalerWindowProcessor, PROCESSOR_RESULTS +
-                             4u * (((g_Scaler.ResultRead & 0x7fffffffu) + i) % PROCESSOR_RESULT_WORDS));
+            Result[i] = Read(ScalerWindowProcessor, g_Scaler.ResultsOffset +
+                             4u * (((g_Scaler.ResultRead & 0x7fffffffu) + i) % g_Scaler.ResultWords));
         }
-        g_Scaler.ResultRead = ScalerAdvance(g_Scaler.ResultRead, RESULT_WORDS, PROCESSOR_RESULT_WORDS);
+        g_Scaler.ResultRead = ScalerAdvance(g_Scaler.ResultRead, RESULT_WORDS, g_Scaler.ResultWords);
         QueueWrite(QUEUE_RESULT_READ, g_Scaler.ResultRead);
     }
     Fault = CodecStreamFault(&g_Scaler.Stream);
