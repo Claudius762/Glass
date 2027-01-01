@@ -380,7 +380,14 @@ static void ram_init(void)
 {
     PUCHAR p;
 
+#ifdef __linux__
     g_ram_fd = memfd_create("ram", 0);
+#else
+    char tmpl[] = "/tmp/isp-ram-XXXXXX";
+    g_ram_fd = mkstemp(tmpl);
+    if (g_ram_fd >= 0)
+        unlink(tmpl);
+#endif
     CHECK(g_ram_fd >= 0 && ftruncate(g_ram_fd, (off_t)CHUNKS * CHUNK) == 0);
     p = mmap(NULL, (size_t)CHUNKS * CHUNK + CHUNK, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(p != MAP_FAILED);
@@ -1517,6 +1524,7 @@ int main(int argc, char **argv)
     unsigned last = argc > 2 ? (unsigned)atoi(argv[2]) : 20u;
     unsigned runs = 1u;
 
+    pthread_cond_init(&g_threads[0].turn, NULL);
     ram_init();
     far_apart(first, often[first % RTL_NUMBER_OF(often)]);
     for (unsigned seed = first; seed <= last; ++seed)

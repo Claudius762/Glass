@@ -1299,6 +1299,11 @@ static VOID AppleIspT6031Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     AppleIspDirectSubDomainsDown(Device, socTag, s->PmgrSub, subDomains,
                                  RTL_NUMBER_OF(g_T6031SubDomains));
 
+    (VOID)KeWaitForSingleObject(&Device->CommandLock, Executive, KernelMode, FALSE, NULL);
+    Device->CommandBlock = NULL;
+    Device->CommandIova = 0;
+    (VOID)KeReleaseMutex(&Device->CommandLock, FALSE);
+
     AppleIspDirectStreamRelease(Device);
     for (ULONG i = 0; i < Device->SharedSurfaceCount; ++i) {
         AppleIspDirectSurfaceDestroy(Device, &Device->SharedSurface[i]);
@@ -1309,8 +1314,6 @@ static VOID AppleIspT6031Teardown(_Inout_ PNTASI_ISP_DEVICE Device)
     AppleIspDirectFreeChunkList(&s->ExtraChunks);
     AppleIspDirectSurfaceDestroy(Device, &Device->DataSurface);
     AppleIspDirectSurfaceDestroy(Device, &Device->IpcSurface);
-    Device->CommandBlock = NULL;
-    Device->CommandIova = 0;
 
     T6031DartDeactivateAndFree(s);
 
