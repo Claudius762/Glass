@@ -261,17 +261,21 @@ int cen_pcie_prepare(struct cen_pcie *p,unsigned f,uint64_t address) {
     if(p->pm[f]){DO(wr(p,CEN_ECAM,f,p->pm[f]+4,2,0));p->io.delay_us(p->io.context,10000);}
     DO(rd(p,CEN_ECAM,f,4,2,&command));DO(checked_write(p,f,4,2,command|6,7));return 0;
 }
+/* Function -1 drains the whole chip through PERST. A single radio only loses bus
+ * mastering and MSI, and its pending transactions run out. This driver does not
+ * take that as proof that its DMA has ended, so the result is always -1 and the
+ * caller keeps the memory until the chip drain. The radio gets no function
+ * reset: its firmware is still running, and on J815 the function did not
+ * identify 100 ms after one. */
 int cen_pcie_quiet(struct cen_pcie *p,int function) {
-    unsigned f;uint32_t capabilities,control,flags;uint16_t exp;
+    unsigned f;uint32_t control,flags;uint16_t exp;
     if(!p || !p->ready)return -1;
     if(function<0)return clamp(p);
     f=(unsigned)function;if(f<1 || f>2 || p->failed || p->clamped || identify(p,f))return -1;
-    exp=p->pcie[f];if(!exp || rd(p,CEN_ECAM,f,exp+4,4,&capabilities) || !(capabilities&(1u<<28)))return -1;
+    exp=p->pcie[f];if(!exp)return -1;
     DO(rd(p,CEN_ECAM,f,4,2,&control));DO(wr(p,CEN_ECAM,f,4,2,control&~4u));
     if(p->msi[f]){DO(rd(p,CEN_ECAM,f,p->msi[f]+2,2,&flags));DO(wr(p,CEN_ECAM,f,p->msi[f]+2,2,flags&~1u));}
     DO(waitbits(p,CEN_ECAM,f,exp+10,2,0x20,0,1000000));
-    DO(rd(p,CEN_ECAM,f,exp+8,2,&control));DO(wr(p,CEN_ECAM,f,exp+8,2,control|0x8000));
-    p->io.delay_us(p->io.context,100000);DO(identify(p,f));
-    DO(waitbits(p,CEN_ECAM,f,4,2,4,0,100000));return 0;
+    return -1;
 }
 #undef DO
