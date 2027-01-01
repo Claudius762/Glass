@@ -681,8 +681,12 @@ private:
                 ProResMediaHalve(&Job);
             }
             Flat->Unlock2D();
-            if (SUCCEEDED(hr) && Expected <= UINT32_MAX)
-                Buffer->SetCurrentLength(static_cast<DWORD>(Expected));
+            if (SUCCEEDED(hr)) {
+                const DWORD OutLen = (Tight != 0 && Tight <= Length)
+                                         ? Tight
+                                         : (Expected <= UINT32_MAX ? static_cast<DWORD>(Expected) : Length);
+                Buffer->SetCurrentLength(OutLen);
+            }
         } else {
             BYTE *First = nullptr;
             DWORD Room = 0;
@@ -705,12 +709,8 @@ private:
             return hr;
         if (SUCCEEDED(m_Waiting->GetSampleTime(&Time)))
             To->SetSampleTime(Time);
-        else
-            To->SetSampleTime(0);
         if (SUCCEEDED(m_Waiting->GetSampleDuration(&Time)))
             To->SetSampleDuration(Time);
-        else
-            To->SetSampleDuration(0);
         To->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
         if (m_Gap)                                      /* frames are missing before this one */
             To->SetUINT32(MFSampleExtension_Discontinuity, TRUE);
