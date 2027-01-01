@@ -503,10 +503,10 @@ static PAGXW_PAGE_TABLE_SHADOW AgxwTwinAtHardwareLocked(PAGXW_ADAPTER Adapter, u
 }
 
 /* The table page of a VA range stays the same (FAILURE-MODES-keep-table-pages.md).
- * TRUE when a valid entry of a live twin, other than Slot, names FrameA or
- * FrameB (K1). DeviceLock held. */
+ * TRUE when any valid entry of a live twin names FrameA or FrameB (K1).
+ * DeviceLock held. */
 static BOOLEAN AgxwTableFramesNamedLocked(
-    PAGXW_ADAPTER Adapter, uint64_t FrameA, uint64_t FrameB, const volatile LONG64 *Slot)
+    PAGXW_ADAPTER Adapter, uint64_t FrameA, uint64_t FrameB)
 {
     const uint64_t bloom = AgxwFrameBloomBit(FrameA) | AgxwFrameBloomBit(FrameB);
     ULONG index;
@@ -526,7 +526,7 @@ static BOOLEAN AgxwTableFramesNamedLocked(
         for (entry = 0u; entry < (ULONG)(AGXW_PAGE_SIZE / sizeof(uint64_t)); entry++) {
             const uint64_t value = (uint64_t)entries[entry];
 
-            if ((value & NTASI_AGX_UAT_PTE_VALID) != 0u && &entries[entry] != Slot &&
+            if ((value & NTASI_AGX_UAT_PTE_VALID) != 0u &&
                 (AgxwUatEntryFrame(value) == FrameA || AgxwUatEntryFrame(value) == FrameB))
                 return TRUE;
         }
@@ -582,13 +582,13 @@ static VOID AgxwTablePagesSwapLocked(
     Table->HardwarePhysicalAddress = To->PhysicalAddress;
 }
 
-/* Staged[0] is about to be written to Slot, Written's entry at Level (1 or 2)
+/* Staged[0] is about to be written to Written's entry at Level (1 or 2)
  * for Va. Afterwards it names the page kept for that range, and that page holds
  * the table; the other Count - 1 entries still to be written follow a table that
  * moved (K5). DeviceLock held, no transaction open. */
 static VOID AgxwKeepTablePageLocked(
     PAGXW_ADAPTER Adapter, HANDLE Process, const AGXW_PAGE_TABLE_SHADOW *Written, ULONG Level,
-    uint64_t Va, uint64_t *Staged, ULONG Count, const volatile LONG64 *Slot)
+    uint64_t Va, uint64_t *Staged, ULONG Count)
 {
     const uint64_t range = Va | Level; /* K7; Va is aligned to the range */
     PAGXW_PAGE_TABLE_TWIN_RECORD records =
@@ -637,7 +637,7 @@ static VOID AgxwKeepTablePageLocked(
         kept_physical = (uint64_t)kept->PhysicalAddress.QuadPart;
         if (AgxwTableFramesNamedLocked(
                 Adapter, mine_physical >> NTASI_AGX_UAT_PAGE_BITS,
-                kept_physical >> NTASI_AGX_UAT_PAGE_BITS, Slot))
+                kept_physical >> NTASI_AGX_UAT_PAGE_BITS))
             goto skip;
         AgxwTablePagesSwapLocked(Adapter, table, kept);
         for (index = 0u; index < Count; index++) {
@@ -2625,7 +2625,7 @@ static NTSTATUS AgxwUpdatePageTable(
                     Adapter, Update->hProcess, table_shadow, (ULONG)Update->PageTableLevel,
                     ((uint64_t)Update->FirstPteVirtualAddress & ~(coverage - 1u)) +
                         index * coverage,
-                    &staged[index], output_count - index, &hardware_destination[index]);
+                    &staged[index], output_count - index);
             }
             canonical_destination[index] = (LONG64)staged[index];
             if (index - g17_skip_first < g17_skip_count) {

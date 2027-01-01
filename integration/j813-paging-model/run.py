@@ -122,7 +122,11 @@ OPTIONAL_FUNCTIONS = ['AgxwShadowIsRootOfLocked', 'AgxwBindEmptyRootTwinLocked',
                       'AgxwDirectWbMarksResetLocked', 'AgxwDirectWbMarkSetLocked', 'AgxwDirectWbMarkClearLocked',
                       'AgxwApertureRecordOwnerLocked', 'AgxwMapReplayDiffersLocked',
                       'AgxwRevokeFramesDeferredLocked', 'AgxwCopyPageTableSingleOwnerLocked',
-                      'AgxwFlushPublishedUserUatProcessLocked', 'AgxwUpdatePageTableCanSkipWalkedWaitLocked']
+                      'AgxwFlushPublishedUserUatProcessLocked', 'AgxwUpdatePageTableCanSkipWalkedWaitLocked',
+                      # Keep-table-page per VA range (FAILURE-MODES-keep-table-pages.md).
+                      'AgxwKeepTablePagesOn', 'AgxwKeptTableLossNoteLocked',
+                      'AgxwTableFramesNamedLocked', 'AgxwTableMayMoveLocked',
+                      'AgxwTablePagesSwapLocked', 'AgxwKeepTablePageLocked']
 # The real code taken from km/AppleAgxWddmProcess.c: SetRootPageTable and the process mark.
 PROCESS_FUNCTIONS = [
     'AgxwProcessLock', 'AgxwProcessUnlock', 'AgxwProcessFindLocked', 'AgxwProcessAdapterReady',

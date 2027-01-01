@@ -574,6 +574,8 @@ struct _AGXW_ADAPTER {
     volatile LONG DisplayApertureRemovalRequested, DisplayApertureRemovalState, DisplayPathLost,
         DisplayRemovalFailureStatus;
     volatile LONG64 DisplayRemovalFailureSurface;
+    /* Table pages kept per VA range (FAILURE-MODES-keep-table-pages.md). */
+    volatile LONG TunableKeepTablePages, KeptTableMoves, KeptTableSkips, KeptTableLosses;
 };
 
 /* What the paging code calls in other kernel files: model.c (the stand-in). */
@@ -693,5 +695,15 @@ uint32_t agxw_g17_ddi_drop_where(uint32_t operation, uint32_t level, uint32_t fl
                                  uint32_t process_count);
 uint64_t agxw_g17_ddi_drop_detail(uint64_t va, uint32_t count, uint64_t driver_protection, int has_allocation,
                                   int hardware_skipped, int single_page);
+
+#ifndef DPFLTR_IHVVIDEO_ID
+#define DPFLTR_IHVVIDEO_ID 0u
+#endif
+#ifndef DPFLTR_ERROR_LEVEL
+#define DPFLTR_ERROR_LEVEL 0u
+#endif
+#ifndef DbgPrintEx
+#define DbgPrintEx(...) ((ULONG)0)
+#endif
 
 #endif

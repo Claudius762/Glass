@@ -17,7 +17,7 @@ space goes (`pgtable.rs`), so there the entry does not change either.
 
 | # | Failure | Answer |
 |---|---|---|
-| K1 | A page is exchanged while the GPU can reach it. | Only when no valid entry of any live twin, except the entry being written, names either page. Otherwise nothing moves, the entry is written as before, and it is counted (`AgxwKeptTableSkips`). |
+| K1 | A page is exchanged while the GPU can reach it. | Only when no valid entry of any live twin names either page (including the entry being written, if currently valid, so live GPU walks are never modified in place and TLB invalidation is never bypassed). Otherwise nothing moves, the entry is written as before, and it is counted (`AgxwKeptTableSkips`). |
 | K2 | The table being written is itself the one that is moved: the update goes on writing through its old address. The page kept for a range can hold it, because a twin keeps its page when it is reused at another level. | The table being written is never moved. Counted as a skip. |
 | K3 | A root is moved and the context still names its old page. | A twin that is a root, by its own record or a live process's, is never moved. |
 | K4 | Twin, record and page disagree afterwards. | Contents, both addresses, the record's owner and its state change together, under DeviceLock and after the transaction's commit, when no prepared twin is left. |
