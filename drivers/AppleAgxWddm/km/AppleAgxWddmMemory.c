@@ -6966,7 +6966,7 @@ BOOLEAN AgxwDisplayAllocationIsPrimary(
 
 _Use_decl_annotations_
 BOOLEAN AgxwDisplayAllocationGpuWritePendingLocked(
-    PAGXW_ADAPTER Adapter, HANDLE AllocationHandle)
+    PAGXW_ADAPTER Adapter, HANDLE AllocationHandle, ULONG64 FlipGeneration)
 {
     AGXW_ALLOCATION *allocation;
     SIZE_T page_index;
@@ -6991,6 +6991,10 @@ BOOLEAN AgxwDisplayAllocationGpuWritePendingLocked(
      * PBE writes are visible. The display worker uses that ownership as the
      * cross-runtime ordering primitive instead of making Triton CPU-wait on
      * a second device's monitored fence. */
+    /* Before the reference count: a packet leaves the held list only after
+     * its writes are referenced, so in this order none is missed. */
+    if (AgxwSubmitHeldWritePrecedesFlip(Adapter, allocation, FlipGeneration))
+        return TRUE;
     if (InterlockedCompareExchange(
             &allocation->PrimaryWriteReferenceCount, 0, 0) > 0)
         return TRUE;
