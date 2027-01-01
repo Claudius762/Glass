@@ -836,6 +836,8 @@ ULONG AgxwSubmitPreemptAdmissionClose(PAGXW_ADAPTER Adapter)
             (void)InterlockedIncrement(
                 &Adapter->PreemptAdmissionCloseCount);
             KeMemoryBarrier();
+            (VOID)KeSetEvent(
+                &Adapter->PriorEventRetirementEvent, IO_NO_INCREMENT, FALSE);
             return agxw_preempt_admission_epoch(next);
         }
     }
@@ -1474,17 +1476,29 @@ ULONG AgxwSubmitPreemptHeldPump(PAGXW_ADAPTER Adapter)
             (void)InterlockedExchange(&Adapter->CompletionPoisoned, 1);
         }
     } else {
+        LONG retire_epoch = InterlockedCompareExchange(
+            &Adapter->PriorEventRetirementEpoch, 0, 0);
+
         status = AgxwSubmitCommandVirtualAdmitted(
             Adapter, &record->Submit, transaction_epoch, TRUE);
         if (status == STATUS_RETRY || status == STATUS_WORKING_SET_QUOTA) {
-            /* Only this worker can retire the backing or shadow gate.
-             * Keep admission closed and replay the head after completion. */
+            /* Keep admission closed and replay the head after shadow-gate
+             * release or VM backing retirement. Re-check retirement epoch
+             * after re-enqueueing so a completion that raced while
+             * PreemptHeldSubmitCount was decremented cannot lose its wake. */
             AgxwSubmitPreemptHeldRequeueHead(Adapter, record);
             record = NULL;
             AgxwSubmitPreemptAdmissionReleaseNoWake(Adapter);
             AgxwSubmitDrainGateRelease(Adapter);
-            if (status == STATUS_RETRY && InterlockedCompareExchange(
-                    &Adapter->AllocationShadowSubmissionOwned, 0, 0) == 0)
+            if ((status == STATUS_RETRY &&
+                 InterlockedCompareExchange(
+                     &Adapter->AllocationShadowSubmissionOwned, 0, 0) == 0) ||
+                (status == STATUS_WORKING_SET_QUOTA &&
+                 (InterlockedCompareExchange(
+                      &Adapter->PriorEventRetirementEpoch, 0, 0) !=
+                      retire_epoch ||
+                  InterlockedCompareExchange(
+                      &Adapter->AcceptedSubmissionCount, 0, 0) == 0)))
                 (void)AgxwCompletionKickSchedulerWorker(Adapter);
             return 0u;
         }
@@ -1709,11 +1723,15 @@ ULONG AgxwSubmitFenceDependencyPump(PAGXW_ADAPTER Adapter)
         }
 
         if (gate == AGXW_SUBMIT_FENCE_READY) {
+            LONG retire_epoch = InterlockedCompareExchange(
+                &Adapter->PriorEventRetirementEpoch, 0, 0);
             NTSTATUS status = AgxwSubmitRun(Adapter, &record->Submit, TRUE);
 
             if (status == STATUS_RETRY || status == STATUS_WORKING_SET_QUOTA) {
-                /* Do not kick ourselves for heap pressure. The worker pumps
-                 * dependencies after draining completions on its next pass. */
+                /* Do not spin-kick for heap pressure, but re-check the
+                 * retirement epoch after re-enqueueing so a mailbox-worker
+                 * completion that ran while FenceDependencyPendingCount was
+                 * decremented cannot lose its wake. */
                 if (!AgxwSubmitFenceDependencyEnqueue(
                         Adapter, record, TRUE, TRUE, status == STATUS_RETRY)) {
                     AgxwSubmitFenceDependencyFaultAccepted(
@@ -1723,8 +1741,15 @@ ULONG AgxwSubmitFenceDependencyPump(PAGXW_ADAPTER Adapter)
                     AgxwSubmitFenceDependencyFree(record);
                 }
                 AgxwSubmitPreemptAdmissionRelease(Adapter);
-                if (status == STATUS_WORKING_SET_QUOTA)
+                if (status == STATUS_WORKING_SET_QUOTA) {
+                    if (InterlockedCompareExchange(
+                            &Adapter->PriorEventRetirementEpoch, 0, 0) !=
+                            retire_epoch ||
+                        InterlockedCompareExchange(
+                            &Adapter->AcceptedSubmissionCount, 0, 0) == 0)
+                        (void)AgxwCompletionKickSchedulerWorker(Adapter);
                     continue;
+                }
                 if (InterlockedCompareExchange(
                         &Adapter->AllocationShadowSubmissionOwned, 0, 0) == 0)
                     (void)AgxwCompletionKickSchedulerWorker(Adapter);
@@ -3271,7 +3296,8 @@ unlock:
     /* Only the two pre-publication VM reservations above can request
      * relief. Never retry pool failures, bad input or a failed rollback. */
     if (heap_full && NT_SUCCESS(AgxwSubmitAdapterAdmitsLocked(adapter)))
-        *Relief = AgxwQueueVmHeapReliefLocked(adapter, view.VmId, AllowTrim);
+        *Relief = AgxwQueueVmHeapReliefLocked(
+            adapter, view.VmId, AllowTrim, !NonBlockingShadowGate);
     if (perf_lock_held) {
         perf_lock_hold_end = KeQueryPerformanceCounter(NULL);
         perf_lock_held = FALSE;
@@ -3375,8 +3401,17 @@ out:
             0u, 100, STATUS_SUCCESS);
         return STATUS_SUCCESS;
     }
-    if (*Relief != AgxwVmHeapNoRelief)
+    if (*Relief != AgxwVmHeapNoRelief) {
+        if (NonBlockingShadowGate && adapter != NULL &&
+            AgxwDiagnosticsCountersEnabled(adapter)) {
+            (void)InterlockedExchange(
+                &adapter->SubmitDiagDdiStatus,
+                (LONG)STATUS_WORKING_SET_QUOTA);
+            (void)InterlockedExchange(
+                &adapter->SubmitDiagDdiStage, diag_stage);
+        }
         return STATUS_WORKING_SET_QUOTA;
+    }
     if (NonBlockingShadowGate && status == STATUS_RETRY &&
         !visibility_irreversible) {
         if (adapter != NULL && AgxwDiagnosticsCountersEnabled(adapter)) {
@@ -3420,19 +3455,53 @@ static NTSTATUS AgxwSubmitRun(
         }
         if (OnWorker)
             return STATUS_WORKING_SET_QUOTA;
+        if (InterlockedCompareExchange(&Adapter->SubmitStopping, 0, 0) != 0 ||
+            !AgxwTdrSubmitAdmissionOpen(Adapter) ||
+            InterlockedCompareExchange(&Adapter->CompletionPoisoned, 0, 0) != 0 ||
+            InterlockedCompareExchange(&Adapter->MailboxPoisoned, 0, 0) != 0) {
+            AgxwSubmitDiagDdiFinish(
+                Adapter, Submit, UINT32_MAX, 0u, 0u, 98,
+                STATUS_WORKING_SET_QUOTA);
+            return STATUS_INVALID_PARAMETER;
+        }
+        if (AgxwSubmitPreemptAdmissionIsClosed(Adapter)) {
+            /* Routine WDDM preemption arrived before this rolled-back packet
+             * was published. Exit cleanly with STATUS_SUCCESS (without
+             * refusing the fence) so PreemptAdmissionRundown drains right
+             * away, DMA_PREEMPTED reports LastCompletedFenceId < this fence,
+             * and dxgkrnl resubmits the packet with Flags.Resubmission = 1. */
+            AgxwSubmitDiagDdiFinish(
+                Adapter, Submit, UINT32_MAX, 0u, 0u, 99, STATUS_SUCCESS);
+            return STATUS_SUCCESS;
+        }
         now = KeQueryInterruptTime();
         if (deadline == 0)
             deadline = now + AGXW_SUBMIT_HEAP_WAIT_BUDGET_100NS;
-        if (now >= deadline)
+        if (now >= deadline) {
+            AgxwSubmitDiagDdiFinish(
+                Adapter, Submit, UINT32_MAX, 0u, 0u, 98,
+                STATUS_WORKING_SET_QUOTA);
             return STATUS_INVALID_PARAMETER;
+        }
         /* Short timeout also covers a concurrent waiter clearing the
          * adapter-wide notification for a different process. */
         delay.QuadPart = -(LONGLONG)min(deadline - now, 10ull * 10000ull);
         (void)KeWaitForSingleObject(&Adapter->PriorEventRetirementEvent,
                                     Executive, KernelMode, FALSE, &delay);
         if (InterlockedCompareExchange(&Adapter->SubmitStopping, 0, 0) != 0 ||
-            !AgxwTdrSubmitAdmissionOpen(Adapter))
+            !AgxwTdrSubmitAdmissionOpen(Adapter) ||
+            InterlockedCompareExchange(&Adapter->CompletionPoisoned, 0, 0) != 0 ||
+            InterlockedCompareExchange(&Adapter->MailboxPoisoned, 0, 0) != 0) {
+            AgxwSubmitDiagDdiFinish(
+                Adapter, Submit, UINT32_MAX, 0u, 0u, 98,
+                STATUS_WORKING_SET_QUOTA);
             return STATUS_INVALID_PARAMETER;
+        }
+        if (AgxwSubmitPreemptAdmissionIsClosed(Adapter)) {
+            AgxwSubmitDiagDdiFinish(
+                Adapter, Submit, UINT32_MAX, 0u, 0u, 99, STATUS_SUCCESS);
+            return STATUS_SUCCESS;
+        }
     }
 }
 

@@ -5532,6 +5532,7 @@ int AgxwQueueCompletionNotificationCommitLocked(
          * wake on the completion the doorbell interrupt already delivered.
          * KeSetEvent is legal at <= DISPATCH_LEVEL; this path runs at PASSIVE
          * holding DeviceLock. */
+        (void)InterlockedIncrement(&Adapter->PriorEventRetirementEpoch);
         (VOID)KeSetEvent(
             &Adapter->PriorEventRetirementEvent, IO_NO_INCREMENT, FALSE);
     }
@@ -6633,7 +6634,8 @@ fail:
  * still held. Sibling devices of one process share the same VM heap. */
 _Use_decl_annotations_
 AGXW_VM_HEAP_RELIEF AgxwQueueVmHeapReliefLocked(
-    PAGXW_ADAPTER Adapter, uint32_t VmId, BOOLEAN AllowTrim)
+    PAGXW_ADAPTER Adapter, uint32_t VmId, BOOLEAN AllowTrim,
+    BOOLEAN ClearRetirementEvent)
 {
     PAGXW_QUEUE_BACKEND_STATE state = Adapter->QueueBackendState;
     PAGXW_QUEUE_VM_HEAP_RUNTIME runtime;
@@ -6648,7 +6650,8 @@ AGXW_VM_HEAP_RELIEF AgxwQueueVmHeapReliefLocked(
     for (index = 0u; index < NTASI_AGX_QUEUE_MAX_SUBMISSIONS; index++) {
         if (state->PendingBacking[index] != NULL &&
             state->PendingBacking[index]->VmRuntime == runtime) {
-            KeClearEvent(&Adapter->PriorEventRetirementEvent);
+            if (ClearRetirementEvent)
+                KeClearEvent(&Adapter->PriorEventRetirementEvent);
             return AgxwVmHeapWaitForRetirement;
         }
     }
@@ -6669,7 +6672,7 @@ AGXW_VM_HEAP_RELIEF AgxwQueueVmHeapReliefLocked(
             if (!block->Mapped || !NT_SUCCESS(
                     AgxwQueueVmHeapBlockUnmapAllGenerationsLocked(
                         runtime, block, protection)))
-                return AgxwVmHeapNoRelief;
+                return runtime->Poisoned ? AgxwVmHeapNoRelief : relief;
             block->Mapped = FALSE;
             block->Dva = 0u;
             AgxwQueuePagesRelease(Adapter, &block->Backing);

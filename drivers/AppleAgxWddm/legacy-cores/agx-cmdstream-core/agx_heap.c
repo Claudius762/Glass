@@ -1095,7 +1095,7 @@ int ntasi_agx_heap_rollback_to_checkpoint(
 
 bool ntasi_agx_heap_last_block_idle(const struct ntasi_agx_heap *heap)
 {
-    return heap->config.cpu_mapped && heap->block_count != 0 &&
+    return heap != NULL && heap->config.cpu_mapped && heap->block_count != 0 &&
            heap->block_last_node[heap->block_count - 1u] ==
                NTASI_AGX_HEAP_SLOT_NONE;
 }

@@ -69,7 +69,7 @@ static struct {
     LONG64 qpc;
     ULONGLONG elapsed;
     unsigned heap_blocked, heap_waits;
-    BOOLEAN stop_on_wait;
+    BOOLEAN stop_on_wait, preempt_on_wait;
 } fm;
 
 static unsigned fm_find(UINT fence)
@@ -485,6 +485,14 @@ UINT AgxwVideoNodeQueryCurrentFence(PAGXW_ADAPTER Adapter, UINT NodeOrdinal)
 #define min(a, b) ((a) < (b) ? (a) : (b))
 enum { Executive, KernelMode };
 static ULONGLONG KeQueryInterruptTime(void) { return fm.elapsed; }
+static VOID AgxwSubmitDiagDdiFinish(
+    PAGXW_ADAPTER Adapter, const DXGKARG_SUBMITCOMMANDVIRTUAL *Submit,
+    uint32_t VmId, uint32_t OwnerPid, uint64_t PlanVa,
+    LONG Stage, NTSTATUS Status)
+{
+    (void)Adapter; (void)Submit; (void)VmId; (void)OwnerPid;
+    (void)PlanVa; (void)Stage; (void)Status;
+}
 static NTSTATUS KeWaitForSingleObject(LONG *event, int reason, int mode,
                                       BOOLEAN alertable, LARGE_INTEGER *delay)
 {
@@ -494,6 +502,8 @@ static NTSTATUS KeWaitForSingleObject(LONG *event, int reason, int mode,
     fm.heap_waits++;
     if (fm.stop_on_wait)
         fm_adapter->SubmitStopping = TRUE;
+    if (fm.preempt_on_wait)
+        fm.preempt_closed = TRUE;
     return STATUS_TIMEOUT;
 }
 #endif
