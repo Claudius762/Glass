@@ -3587,7 +3587,7 @@ AneSnapshotPreloadedFw(_Inout_ ANE_DEVICE_STATE *Dev)
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         pa.QuadPart = (LONGLONG)textPa;
-        PVOID tva = MmMapIoSpace(pa, textSz, MmCached);
+        PVOID tva = MmMapIoSpaceEx(pa, textSz, PAGE_READONLY);
         if (!tva) {
             Dev->FailStep = 13u;
             return STATUS_INSUFFICIENT_RESOURCES;
@@ -3604,7 +3604,7 @@ AneSnapshotPreloadedFw(_Inout_ ANE_DEVICE_STATE *Dev)
     }
 
     pa.QuadPart = (LONGLONG)dataPa;
-    PVOID dva = MmMapIoSpace(pa, dataSz, MmCached);
+    PVOID dva = MmMapIoSpaceEx(pa, dataSz, PAGE_READONLY);
     if (!dva) {
         Dev->FailStep = 14u;
         return STATUS_INSUFFICIENT_RESOURCES;

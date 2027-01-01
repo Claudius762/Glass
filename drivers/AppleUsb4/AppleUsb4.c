@@ -237,6 +237,7 @@ AppleUsb4SelectProfile(uint32_t ChipId, const AURA_USBC_ADT_HW_DESC *HwDesc)
     case 0x8142u:
         return &kUsb4ProfileT8142;
     case 0x6050u:
+    case 0x6051u:
         return &kUsb4ProfileT6050;
     case 0x6030u:
         return &kUsb4ProfileT6030;
@@ -1509,15 +1510,27 @@ static void AcioPcieBringUp(PAPPLE_USB4_DEVICE_CONTEXT Ctx, PAPPLE_USB4_PORT_STA
                       Port->DartApciecStrictReady ? &Port->DartApciecStrictDomain : NULL,
                       &Port->DartApciecState);
         USB4_LOG(DPFLTR_INFO_LEVEL,
-                 "port%u: dart-apciec IOMMU rc=%d req=%u active=%u on=%u fb=%u %uL sids=%u mapped=%lluMiB\n",
-                 Port->PortIndex, drc,
+                 "port%u: dart-apciec IOMMU v%u.%u rc=%d req=%u active=%u on=%u fb=%u %uL sids=%u mapped=%lluMiB gen3_skip=%u\n",
+                 Port->PortIndex,
+                 (unsigned)Port->DartApciecState.VerMaj,
+                 (unsigned)Port->DartApciecState.VerMin,
+                 drc,
                  (unsigned)Port->DartApciecState.RequestedMode,
                  (unsigned)Port->DartApciecState.ActiveMode,
                  (unsigned)Port->DartApciecState.Active,
                  (unsigned)Port->DartApciecState.BypassFallback,
                  Port->DartApciecState.FourLevel ? 4u : 3u,
                  Port->DartApciecState.NumSids,
-                 (unsigned long long)Port->DartApciecState.MappedMiB);
+                 (unsigned long long)Port->DartApciecState.MappedMiB,
+                 Port->DartApciecState.Gen3FlushSkipCount);
+        if (Port->DartApciecState.VerMaj >= 3u) {
+            USB4_LOG(DPFLTR_INFO_LEVEL,
+                     "port%u: dart-apciec Gen3 v%u.%u: skipped legacy v2.x TLB flush registers (barrier-only, skips=%u)\n",
+                     Port->PortIndex,
+                     (unsigned)Port->DartApciecState.VerMaj,
+                     (unsigned)Port->DartApciecState.VerMin,
+                     Port->DartApciecState.Gen3FlushSkipCount);
+        }
     }
 
     /* Enumerate PCIe ECAM, identify Thunderbolt eGPUs (Class 0x03), and negotiate ReBAR (Cap 0x0015) */

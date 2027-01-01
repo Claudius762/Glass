@@ -3917,6 +3917,10 @@ static const NTASI_MSI_PROFILE_ENTRY kMsiProfiles[] = {
       NTASI_AIC3_T6050_MSI_FIRST, NTASI_AIC3_T6050_MSI_LAST,
       NTASI_AIC3_T6050_NR_IRQ, NTASI_AIC2_T6020_CARRIER_MAX,
       TRUE, ntasi_aic3_is_t6050_msi_profile },
+    { 3u, UINT32_C(0x6051), 0u,
+      NTASI_AIC3_T6050_MSI_FIRST, NTASI_AIC3_T6050_MSI_LAST,
+      NTASI_AIC3_T6050_NR_IRQ, NTASI_AIC2_T6020_CARRIER_MAX,
+      FALSE, ntasi_aic3_is_t6051_msi_profile },
 };
 
 static const NTASI_MSI_PROFILE_ENTRY *NtasiLookupMsiProfile(

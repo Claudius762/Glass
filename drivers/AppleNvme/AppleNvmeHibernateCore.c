@@ -81,10 +81,13 @@ dump_context_checksum(const struct ntasi_apple_nvme_dump_context *context)
 }
 
 void
-ntasi_apple_nvme_dump_context_seal(
+ntasi_apple_nvme_dump_context_seal_ex(
     struct ntasi_apple_nvme_dump_context *context,
     const struct ntasi_apple_nvme_scsi_policy *policy,
-    bool hiber_opt_in)
+    bool hiber_opt_in,
+    uint32_t profile,
+    uint32_t hw_layout_id,
+    uint32_t chip_id)
 {
     if (context == NULL)
         return;
@@ -94,9 +97,22 @@ ntasi_apple_nvme_dump_context_seal(
     context->version = NTASI_APPLE_NVME_DUMP_CONTEXT_VERSION;
     context->size = (uint32_t)sizeof(*context);
     context->flags = hiber_opt_in ? NTASI_APPLE_NVME_DUMP_CONTEXT_FLAG_HIBER : 0u;
+    context->profile = profile;
+    context->hw_layout_id = hw_layout_id;
+    context->chip_id = chip_id;
     if (policy != NULL)
         context->policy = *policy;
     context->checksum = dump_context_checksum(context);
+}
+
+void
+ntasi_apple_nvme_dump_context_seal(
+    struct ntasi_apple_nvme_dump_context *context,
+    const struct ntasi_apple_nvme_scsi_policy *policy,
+    bool hiber_opt_in)
+{
+    ntasi_apple_nvme_dump_context_seal_ex(context, policy, hiber_opt_in, 0u,
+                                          NTASI_APPLE_NVME_DUMP_HW_DEFAULT, 0u);
 }
 
 bool
@@ -107,6 +123,8 @@ ntasi_apple_nvme_dump_context_valid(
         context->magic != NTASI_APPLE_NVME_DUMP_CONTEXT_MAGIC ||
         context->version != NTASI_APPLE_NVME_DUMP_CONTEXT_VERSION ||
         context->size != (uint32_t)sizeof(*context) ||
+        context->profile > NTASI_APPLE_NVME_DUMP_PROFILE_MAX ||
+        context->hw_layout_id > NTASI_APPLE_NVME_DUMP_HW_MAX ||
         context->policy.write_range_count > NTASI_APPLE_NVME_MAX_LBA_RANGES ||
         context->policy.read_range_count > NTASI_APPLE_NVME_MAX_LBA_RANGES)
         return false;
