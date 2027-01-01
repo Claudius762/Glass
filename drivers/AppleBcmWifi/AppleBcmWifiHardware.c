@@ -241,6 +241,37 @@ AppleBcmWifiWindowedPrepare(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
                             ULONG AccessWidth, PULONG PageOffset);
 
 /*
+ * The BAR0 window lock (FAILURE-MODES-WINDOW-LOCK). The window is one
+ * per device and three kinds of thread use it: without the lock one of them
+ * could move it between another's move and access. Refused, never waited for,
+ * where a wait is illegal (W3).
+ */
+static NTSTATUS
+AppleBcmWifiWindowAcquire(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context)
+{
+    LARGE_INTEGER now;
+
+    if (KeGetCurrentIrql() > APC_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+    now.QuadPart = 0;
+    if (KeWaitForSingleObject(&Context->WindowMutex, Executive, KernelMode,
+                              FALSE, &now) == STATUS_SUCCESS)
+        return STATUS_SUCCESS;
+    if (InterlockedIncrement(&Context->Hardware.WindowLockWaits) == 1)
+        HW_LOG(DPFLTR_INFO_LEVEL, "%s",
+               "two threads wanted the BAR0 window at once; the second waits\n");
+    (VOID)KeWaitForSingleObject(&Context->WindowMutex, Executive, KernelMode,
+                                FALSE, NULL);
+    return STATUS_SUCCESS;
+}
+
+static VOID
+AppleBcmWifiWindowRelease(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context)
+{
+    KeReleaseMutex(&Context->WindowMutex, FALSE);
+}
+
+/*
  * TCM (BAR2) accessors.
  *
  * EVERY ONE of them goes through TcmInRange(), and TcmInRange() is nothing
@@ -616,6 +647,7 @@ TcmBackplaneCopyIn(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, ULONG Offset,
         for (; index < chunk; index++)
             WRITE_REGISTER_UCHAR(Context->Bar0 + page + index,
                                  Source[done + index]);
+        AppleBcmWifiWindowRelease(Context);
         done += chunk;
         Context->StartTelemetry.tcm_backplane_bytes_written += chunk;
         if (Length >= APPLE_BCM_WIFI_DOWNLOAD_ENTRY_PROGRESS_FLOOR &&
@@ -741,9 +773,13 @@ TcmBackplaneProbeOneEnd(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
 
     /* 3. The POSTED write. This is the step that cannot abort at the CPU. */
     if (!TcmBackplaneChunk(Context, probeAddress, (ULONG)sizeof(ULONG), &page,
-                           &chunk) ||
-        chunk < sizeof(ULONG))
+                           &chunk))
         return FALSE;
+    /* The window stays held until the read-back in step 5 is done. */
+    if (chunk < sizeof(ULONG)) {
+        AppleBcmWifiWindowRelease(Context);
+        return FALSE;
+    }
     /* Rung + the exact page offset the probe will touch, published BEFORE
      * the write goes out. No flush: the write is posted, and the wedge it
      * can cause stops this CPU while the registry assign survives. A stall
@@ -761,8 +797,10 @@ TcmBackplaneProbeOneEnd(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
 
     /* 4. Did the root complex latch a refusal? Config space, so safe. */
     if (!NT_SUCCESS(AppleBcmWifiConfigRead32(
-            Context, APPLE_BCM_WIFI_PCI_CFG_COMMAND_STATUS, &statusPost)))
+            Context, APPLE_BCM_WIFI_PCI_CFG_COMMAND_STATUS, &statusPost))) {
+        AppleBcmWifiWindowRelease(Context);
         return FALSE;
+    }
     if (High) {
         Context->StartTelemetry.tcm_backplane_gate_status_post_hi =
             (uint32_t)statusPost;
@@ -785,6 +823,7 @@ TcmBackplaneProbeOneEnd(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
                "aborts a read and takes the guest down. Refusing every "
                "backplane TCM READ this start\n",
                probeAddress, statusPost);
+        AppleBcmWifiWindowRelease(Context);
         return FALSE;
     }
     Context->StartTelemetry.tcm_backplane_gate_state |=
@@ -811,6 +850,7 @@ TcmBackplaneProbeOneEnd(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
      * read it back and prove the location holds what we put there.
      */
     readback = HwRead32(Context, Context->Bar0, page);
+    AppleBcmWifiWindowRelease(Context);
     if (High) {
         Context->StartTelemetry.tcm_backplane_gate_readback_hi =
             (uint32_t)readback;
@@ -943,6 +983,7 @@ TcmBackplaneCopyOut(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, ULONG Offset,
         for (; index < chunk; index++)
             Dest[done + index] = READ_REGISTER_UCHAR(Context->Bar0 + page +
                                                      index);
+        AppleBcmWifiWindowRelease(Context);
         done += chunk;
     }
     return TRUE;
@@ -1747,15 +1788,24 @@ AppleBcmWifiWindowedPrepare(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
         return STATUS_INVALID_PARAMETER;
     }
 
+    /* Held on success, for the caller's access; released on every failure
+     * below (FAILURE-MODES-WINDOW-LOCK W1, W2). */
+    status = AppleBcmWifiWindowAcquire(Context);
+    if (!NT_SUCCESS(status))
+        return status;
     for (attempt = 0; attempt < 2; attempt++) {
         status = AppleBcmWifiConfigWrite32(
             Context, APPLE_BCM_WIFI_PHYS_BAR0_BACKPLANE_WINDOW, pageBase);
-        if (!NT_SUCCESS(status))
+        if (!NT_SUCCESS(status)) {
+            AppleBcmWifiWindowRelease(Context);
             return status;
+        }
         status = AppleBcmWifiConfigRead32(
             Context, APPLE_BCM_WIFI_PHYS_BAR0_BACKPLANE_WINDOW, &readback);
-        if (!NT_SUCCESS(status))
+        if (!NT_SUCCESS(status)) {
+            AppleBcmWifiWindowRelease(Context);
             return status;
+        }
         if (readback == pageBase) {
             if (PageOffset != NULL)
                 *PageOffset = pageOffset;
@@ -1774,6 +1824,7 @@ AppleBcmWifiWindowedPrepare(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
            (ULONG)Context->Hardware.WindowReadbackMismatches);
     AppleBcmWifiSetBackplaneDetail(Context,
                                    APPLE_BCM_WIFI_BACKPLANE_WINDOW_READBACK);
+    AppleBcmWifiWindowRelease(Context);
     return STATUS_DEVICE_PROTOCOL_ERROR;
 }
 
@@ -1798,6 +1849,7 @@ AppleBcmWifiBackplaneRead32(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
     if (!NT_SUCCESS(status))
         return status;
     *Value = HwRead32(Context, Context->Bar0, pageOffset);
+    AppleBcmWifiWindowRelease(Context);
     return STATUS_SUCCESS;
 }
 
@@ -1813,6 +1865,7 @@ AppleBcmWifiBackplaneWrite32(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
     if (!NT_SUCCESS(status))
         return status;
     HwWrite32(Context, Context->Bar0, pageOffset, Value);
+    AppleBcmWifiWindowRelease(Context);
     return STATUS_SUCCESS;
 }
 
@@ -1858,6 +1911,7 @@ AppleBcmWifiReadBackplaneWords(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
             break;
         for (i = 0; i < wordsThisPage; i++)
             out[i] = HwRead32(Context, Context->Bar0, pageOffset + i * 4u);
+        AppleBcmWifiWindowRelease(Context);
         out += wordsThisPage;
         address += wordsThisPage * 4u;
         remaining -= wordsThisPage;
@@ -1904,6 +1958,7 @@ AppleBcmWifiReadBackplaneOtpWords16(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
         Buffer[index + 0] = (UCHAR)(half & 0xffu);
         Buffer[index + 1] = (UCHAR)((half >> 8) & 0xffu);
     }
+    AppleBcmWifiWindowRelease(Context);
     return STATUS_SUCCESS;
 }
 
@@ -5521,13 +5576,17 @@ AppleBcmWifiHwSizeNativeTcmAperture(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context)
     if (!NT_SUCCESS(status))
         return status;
     if (pageOffset != 0u ||
-        Context->Bar0Length < APPLE_BCM_WIFI_PCIE2_CONFIGDATA + sizeof(ULONG))
+        Context->Bar0Length <
+            APPLE_BCM_WIFI_PCIE2_CONFIGDATA + sizeof(ULONG)) {
+        AppleBcmWifiWindowRelease(Context);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
 
     HwWrite32(Context, Context->Bar0, pageOffset + APPLE_BCM_WIFI_PCIE2_CONFIGADDR,
               APPLE_BCM_WIFI_PCIE2_CFGREG_BAR2_CONFIG);
     value = HwRead32(Context, Context->Bar0,
                      pageOffset + APPLE_BCM_WIFI_PCIE2_CONFIGDATA);
+    AppleBcmWifiWindowRelease(Context);
 
     Context->StartTelemetry.tcm_native_size_value = (uint32_t)value;
     Context->StartTelemetry.tcm_native_size_windowed_core = 1u;
@@ -6234,6 +6293,26 @@ AppleBcmWifiHwClearLatchedPciErrors(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context)
         Context, APPLE_BCM_WIFI_PCI_CFG_COMMAND_STATUS, commandStatus);
 }
 
+/* Through the BAR0 window; the window lock is held from the move to the last write. */
+static BOOLEAN
+Pcie2WindowedConfigWrite32(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context, ULONG CfgOffset, ULONG Value)
+{
+    ULONG pageOffset = 0;
+
+    if (!NT_SUCCESS(AppleBcmWifiSelectBackplaneWindow(
+            Context, Context->Hardware.Pcie2.base_address, &pageOffset)))
+        return FALSE;
+    if (pageOffset != 0u) {
+        AppleBcmWifiWindowRelease(Context);
+        return FALSE;
+    }
+    HwWrite32(Context, Context->Bar0, APPLE_BCM_WIFI_PCIE2_CONFIGADDR, CfgOffset);
+    HwWrite32(Context, Context->Bar0, APPLE_BCM_WIFI_PCIE2_CONFIGDATA, Value);
+    KeMemoryBarrier();
+    AppleBcmWifiWindowRelease(Context);
+    return TRUE;
+}
+
 /*
  * Write a PCI config dword indirectly through the PCIe2 core's CONFIGADDR /
  * CONFIGDATA registers via the config-0x80 windowed PCIe2 core (NOT the fixed
@@ -6246,21 +6325,12 @@ AppleBcmWifiPcie2IndirectConfigWrite32(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
                                        ULONG CfgOffset, ULONG Value)
 {
     PAPPLE_BCM_WIFI_HARDWARE hw = &Context->Hardware;
-    ULONG pageOffset = 0;
 
     if (hw->Pcie2.base_address != 0u && !hw->Pcie2WindowLatched &&
         KeGetCurrentIrql() == PASSIVE_LEVEL &&
-        NT_SUCCESS(AppleBcmWifiSelectBackplaneWindow(
-            Context, hw->Pcie2.base_address, &pageOffset)) &&
-        pageOffset == 0u &&
-        Context->Bar0Length >= APPLE_BCM_WIFI_PCIE2_CONFIGDATA + sizeof(ULONG)) {
-        HwWrite32(Context, Context->Bar0,
-                  pageOffset + APPLE_BCM_WIFI_PCIE2_CONFIGADDR, CfgOffset);
-        HwWrite32(Context, Context->Bar0,
-                  pageOffset + APPLE_BCM_WIFI_PCIE2_CONFIGDATA, Value);
-        KeMemoryBarrier();
+        Context->Bar0Length >= APPLE_BCM_WIFI_PCIE2_CONFIGDATA + sizeof(ULONG) &&
+        Pcie2WindowedConfigWrite32(Context, CfgOffset, Value))
         return TRUE;
-    }
 
     if (hw->FixedPcie2Verified &&
         Pcie2Write32(Context, APPLE_BCM_WIFI_PCIE2_CONFIGADDR, CfgOffset) &&
@@ -9792,6 +9862,15 @@ AppleBcmWifiHandleMailboxData(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context)
     /* Consume it so the firmware can post the next one. */
     (VOID)TcmWrite32(Context, hw->Shared.DeviceToHostMailboxAddress, 0);
 
+    /* W8: console text read here once passed for a firmware halt. */
+    if (!AppleBcmWifiMailboxWordIsValid((uint32_t)data)) {
+        InterlockedIncrement(&hw->MailboxWordsRejected);
+        HW_LOG(DPFLTR_WARNING_LEVEL,
+               "ignoring 0x%08lx from the D2H mailbox: it has bits no mailbox "
+               "word has\n",
+               data);
+        return;
+    }
     AppleBcmWifiProcessMailboxData(Context, data);
 }
 

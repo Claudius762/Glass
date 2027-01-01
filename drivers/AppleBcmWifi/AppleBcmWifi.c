@@ -2299,6 +2299,7 @@ AppleBcmWifiEvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     ExRundownCompleted(&context->PollTimerRundown);
     context->PollTimerRundownWaited = TRUE;
     context->Device = device;
+    KeInitializeMutex(&context->WindowMutex, 0);
     context->SyntheticDevice = AppleBcmWifiIsSyntheticTransport(device);
     AppleBcmWifiInitTelemetry(context);
 
