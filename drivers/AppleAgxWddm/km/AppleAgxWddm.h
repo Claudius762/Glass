@@ -3302,6 +3302,11 @@ typedef struct _AGXW_ADAPTER {
      * 0 forces publication, 1 allows skipping direct write-back cleans. */
     volatile LONG TunableDirectFlushPolicy;
 
+    /* Incremented under DeviceLock right before signaling
+     * PriorEventRetirementEvent so worker pumps can detect a retirement that
+     * raced between a STATUS_WORKING_SET_QUOTA probe and re-enqueueing. */
+    volatile LONG PriorEventRetirementEpoch;
+
     /* --- v107 batched direct-page cache maintenance window ----------------
      * The declared read set is the whole live BO table, so an idle-desktop
      * submit walked 12,080 native pages and cleaned about 9,000 of them one
@@ -4594,6 +4599,16 @@ typedef struct _AGXW_ADAPTER {
      * non-paging at head, or held behind an older G17 render; appended
      * strictly at tail). */
     volatile LONG64 PagingHeadSinceTick;
+    /* AGXW_HELD_WRITE entries, under FenceDependencyLock (appended at tail;
+     * earlier offsets frozen). */
+    LIST_ENTRY HeldWriteList;
+    /* Table pages kept per VA range (FAILURE-MODES-keep-table-pages.md):
+     * AgxwKeepTablePages, on unless 0; the tables moved to their range's page;
+     * those left where they were; the kept pages given to another table. */
+    volatile LONG TunableKeepTablePages;
+    volatile LONG KeptTableMoves;
+    volatile LONG KeptTableSkips;
+    volatile LONG KeptTableLosses;
 } AGXW_ADAPTER, *PAGXW_ADAPTER;
 
 /* AgxwLoadTunables runs with a provisional G14 identity. Resolve auto
@@ -5717,7 +5732,7 @@ LONG AgxwG17RenderGpuTempDeciC(PAGXW_ADAPTER Adapter);
 ULONG AgxwG17RenderSmcFanRpm(PAGXW_ADAPTER Adapter);
 ULONG AgxwG17RenderSmcMaxFanRpm(PAGXW_ADAPTER Adapter);
 ULONG AgxwG17RenderSmcPowerDeciW(PAGXW_ADAPTER Adapter);
-VOID AgxwG17RenderStopThermal(PAGXW_ADAPTER Adapter);
+BOOLEAN AgxwG17RenderStopThermal(PAGXW_ADAPTER Adapter);
 /* RemoveDevice, PASSIVE, no lock: stop for good and wait for the work item
  * to stop touching the adapter. FALSE if it did not within the bound. */
 BOOLEAN AgxwG17SessionPrewarmQuiesce(PAGXW_ADAPTER Adapter);
@@ -6738,9 +6753,15 @@ ULONG AgxwDisplayAllocationStride(
 BOOLEAN AgxwDisplayAllocationIsPrimary(
     _In_ PAGXW_ADAPTER Adapter,
     _In_ HANDLE AllocationHandle);
+/* FlipGeneration orders the flip against packets still on a software list. */
 BOOLEAN AgxwDisplayAllocationGpuWritePendingLocked(
     _In_ PAGXW_ADAPTER Adapter,
-    _In_ HANDLE AllocationHandle);
+    _In_ HANDLE AllocationHandle,
+    _In_ ULONG64 FlipGeneration);
+BOOLEAN AgxwSubmitHeldWritePrecedesFlip(
+    _In_ PAGXW_ADAPTER Adapter,
+    _In_ const VOID *Allocation,
+    _In_ ULONG64 FlipGeneration);
 BOOLEAN AgxwDisplayAllocationNeverWrittenLocked(
     _In_ PAGXW_ADAPTER Adapter, _In_ HANDLE AllocationHandle);
 /* Producer S1 (D3): a standard primary's state for the flip worker, under
@@ -7357,6 +7378,16 @@ NTSTATUS AgxwQueueTpcCompleteLocked(
     uint32_t ContextId,
     uint32_t QueueGeneration,
     uint64_t SubmissionToken);
+typedef enum _AGXW_VM_HEAP_RELIEF {
+    AgxwVmHeapNoRelief,
+    AgxwVmHeapWaitForRetirement,
+    AgxwVmHeapTrimmed
+} AGXW_VM_HEAP_RELIEF;
+
+AGXW_VM_HEAP_RELIEF AgxwQueueVmHeapReliefLocked(
+    _Inout_ PAGXW_ADAPTER Adapter, uint32_t VmId, BOOLEAN AllowTrim,
+    BOOLEAN ClearRetirementEvent);
+
 /* DeviceLock-held, PASSIVE_LEVEL submission backing transaction. The opaque
  * object owns global + per-VM heap reservations and their CPU aliases until
  * abort or completion retirement. */

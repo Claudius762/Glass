@@ -750,6 +750,26 @@ AppleSmcBatteryReportIsLive(
     Context->StartTelemetry.flags |= APPLE_SMC_BATTERY_TELEMETRY_FLAG_STALE;
     if (Context->Trace.StaleRefusalCount != MAXULONG)
         Context->Trace.StaleRefusalCount++;
+
+    /*
+     * A refusal is not only an answer, battc acts on it: the battery is gone
+     * until the driver notifies.  A deep sleep makes this the normal case, no
+     * pass runs while the SoC sleeps and Windows can ask before the first one
+     * after it.
+     *
+     * Ways this goes wrong:
+     *   - the next pass finds the same charge and power state, sees no change
+     *     and says nothing: no battery in Windows until the level moves, which
+     *     a full battery on a charger may not do for hours;
+     *   - it notifies but keeps the tag: battc goes on with what it cached
+     *     for the battery it was told is gone;
+     *   - the pass never comes, or not before the next interval: it is asked
+     *     for here.  It is overdue already, so this adds no pass to a sleep;
+     *   - the pass fails: the report is not publishable then, and the change
+     *     back to publishable notifies as after a start.
+     */
+    Context->StaleRefused = TRUE;
+    KeSetEvent(&Context->PollWake, IO_NO_INCREMENT, FALSE);
     return FALSE;
 }
 
@@ -775,6 +795,7 @@ AppleSmcBatteryCommit(
     struct ntasi_smc_battery_report previous;
     BOOLEAN wasPublishable;
     BOOLEAN publishable;
+    BOOLEAN returned;
     BOOLEAN notify;
     ULONG64 now;
     NTSTATUS status;
@@ -808,7 +829,12 @@ AppleSmcBatteryCommit(
         Context->Trace.PreviousPowerState = previous.power_state;
         Context->Trace.LastPowerStateChange = now;
     }
-    if (publishable && !wasPublishable) {
+    /* Absent before this pass: the last report did not pass the gate, or battc
+     * asked for it when it was too old and heard "no battery". */
+    returned = (BOOLEAN)(publishable &&
+                         (!wasPublishable || Context->StaleRefused));
+    Context->StaleRefused = FALSE;
+    if (returned) {
         /*
          * A battery that was absent is now present.  battc caches
          * BatteryInformation per tag, so the tag must change or the class
@@ -820,7 +846,7 @@ AppleSmcBatteryCommit(
             Context->Tag++;
         Context->PublishCount++;
     }
-    notify = (BOOLEAN)(publishable != wasPublishable);
+    notify = (BOOLEAN)(returned || publishable != wasPublishable);
     if (!notify && publishable) {
         notify = ntasi_smc_battery_status_changed(
                      &previous, Report,
@@ -899,6 +925,14 @@ AppleSmcBatteryPollMissed(
     AppleSmcBatteryCommit(Context, &report, &stats, FALSE, NULL, 0);
 }
 
+static __inline BOOLEAN
+AppleSmcBatteryStopping(
+    PAPPLE_SMC_BATTERY_CONTEXT Context
+    )
+{
+    return (KeReadStateEvent(&Context->PollStop) != 0) ? TRUE : FALSE;
+}
+
 /*
  * One pass over the catalogue.  Widths come from the firmware (GET_KEY_INFO)
  * and are checked against the catalogue before the read, so a key whose width
@@ -933,8 +967,13 @@ AppleSmcBatteryPollOnce(
         BOOLEAN ok = FALSE;
         BOOLEAN accepted = FALSE;
 
+        if (AppleSmcBatteryStopping(Context))
+            return;
+
         status = AppleSmcBatteryLinkGetKeyInfo(
             &Context->Link, (const UCHAR *)entry->name, &firmwareSize);
+        if (AppleSmcBatteryStopping(Context))
+            return;
         if (NT_SUCCESS(status) && firmwareSize == entry->size) {
             status = AppleSmcBatteryLinkReadKey(
                 &Context->Link, (const UCHAR *)entry->name, entry->size, raw);
@@ -961,6 +1000,9 @@ AppleSmcBatteryPollOnce(
             failedRequiredFirmwareSize = firmwareSize;
         }
     }
+
+    if (AppleSmcBatteryStopping(Context))
+        return;
 
     /*
      * B0RM's byte order from the firmware generation (macsmc-power.c:
@@ -994,11 +1036,14 @@ AppleSmcBatteryPollOnce(
             }
         } else if (status != STATUS_DEVICE_NOT_READY &&
                    status != STATUS_IO_TIMEOUT &&
+                   status != STATUS_CANCELLED &&
                    status != STATUS_INVALID_DEVICE_REQUEST &&
                    status != STATUS_REVISION_MISMATCH) {
             Context->B0rmOrderAttempts++;
         }
     }
+    if (AppleSmcBatteryStopping(Context))
+        return;
     if (Context->B0rmOrderKnown) {
         sample.b0rm_native.present = true;
         sample.b0rm_native.value = Context->B0rmNative != FALSE;
@@ -1028,6 +1073,9 @@ AppleSmcBatteryPollThread(
         BOOLEAN dark;
         ULONG intervalMs;
 
+        if (AppleSmcBatteryStopping(context))
+            break;
+
         /*
          * Stamped before the pass, so a record whose last_poll_start_time is
          * far ahead of its last_poll_complete_time names a pass that went into
@@ -1052,6 +1100,8 @@ AppleSmcBatteryPollThread(
                 context->B0rmOrderAttempts = 0;
                 AppleSmcBatteryStageReached(context,
                                             APPLE_SMC_BATTERY_STAGE_LINK_OPEN);
+                if (AppleSmcBatteryStopping(context))
+                    break;
                 (VOID)AppleSmcBatteryLinkQueryStatus(&context->Link);
                 if (context->Link.SessionUp != 0)
                     AppleSmcBatteryStageReached(
@@ -1059,10 +1109,16 @@ AppleSmcBatteryPollThread(
             }
         }
 
+        if (AppleSmcBatteryStopping(context))
+            break;
+
         if (context->Link.Open)
             AppleSmcBatteryPollOnce(context);
         else
             AppleSmcBatteryPollMissed(context);
+
+        if (AppleSmcBatteryStopping(context))
+            break;
 
         /*
          * Publish every pass, INCLUDING the passes where the link never

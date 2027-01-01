@@ -122,7 +122,11 @@ OPTIONAL_FUNCTIONS = ['AgxwShadowIsRootOfLocked', 'AgxwBindEmptyRootTwinLocked',
                       'AgxwDirectWbMarksResetLocked', 'AgxwDirectWbMarkSetLocked', 'AgxwDirectWbMarkClearLocked',
                       'AgxwApertureRecordOwnerLocked', 'AgxwMapReplayDiffersLocked',
                       'AgxwRevokeFramesDeferredLocked', 'AgxwCopyPageTableSingleOwnerLocked',
-                      'AgxwFlushPublishedUserUatProcessLocked', 'AgxwUpdatePageTableCanSkipWalkedWaitLocked']
+                      'AgxwFlushPublishedUserUatProcessLocked', 'AgxwUpdatePageTableCanSkipWalkedWaitLocked',
+                      # Keep-table-page per VA range (FAILURE-MODES-keep-table-pages.md).
+                      'AgxwKeepTablePagesOn', 'AgxwKeptTableLossNoteLocked',
+                      'AgxwTableFramesNamedLocked', 'AgxwTableMayMoveLocked',
+                      'AgxwTablePagesSwapLocked', 'AgxwKeepTablePageLocked']
 # The real code taken from km/AppleAgxWddmProcess.c: SetRootPageTable and the process mark.
 PROCESS_FUNCTIONS = [
     'AgxwProcessLock', 'AgxwProcessUnlock', 'AgxwProcessFindLocked', 'AgxwProcessAdapterReady',
@@ -314,6 +318,16 @@ def fence(tree, d, out, header):
            '#define HARNESS_NONBLOCKING_SHADOW_GATE %d' % (1 if 'NonBlockingShadowGate' in sub_adm else 0),
            '#include "fence-shim.h"']
     gen += defines(texts['c'], set(FENCE_COMPLETION_DEFINES))
+    if 'AgxwSubmitRun(' in sub_adm:
+        fns.append(function(sub_text, 'AgxwSubmitRun'))
+        gen += defines(sub_text, {'AGXW_SUBMIT_HEAP_WAIT_BUDGET_100NS'})
+        start = header.index('typedef enum _AGXW_VM_HEAP_RELIEF {')
+        gen.append(header[start:header.index(';', start) + 1])
+    if 'AgxwSubmitHeldWriteInsert(' in sub_text:    # flips held for queued writes
+        fns += [function(sub_text, n) for n in ('AgxwSubmitHeldWriteInsert', 'AgxwSubmitHeldWriteUnlink',
+                                                'AgxwSubmitHeldWritePrecedesFlip')]
+        gen += defines(sub_text, {'AGXW_HELD_WRITE_TARGETS'}) + [typedef(sub_text, 'AGXW_HELD_WRITE'),
+                                                                '#define HARNESS_HELD_WRITE 1']
     gen += [typedef(texts[f], n) for f, n in FENCE_TYPES if 'typedef struct _' + n + ' {' in texts[f]]
     gen += [prototype(f) for f in fns] + stubs + ['#include "fence-model.c"'] + fns + ['#include "fence-cases.c"']
     (out / 'gen-fence.c').write_text('\n'.join(gen) + '\n')
