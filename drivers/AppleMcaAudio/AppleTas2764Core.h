@@ -187,6 +187,7 @@
 #define NTASI_TAS2764_DVC_CHIP_MAX  0xC9u /* 201, tas2764.h TAS2764_DVC_MAX */
 #define NTASI_TAS2764_DVC_LOCKED    0xC8u /* 200, ~-100 dB: the resting value */
 #define NTASI_TAS2764_DVC_FLOOR     40u   /* 0x28, -20 dB: never go below this */
+#define NTASI_TAS2764_DVC_STEP_CDB  50u   /* 0.5 dB/step */
 
 /* CHNL_0 analog gain field ceiling for J314/J416/J414: macaudio_j314_cfg
  * .amp_gain == 15 (macaudio.c:1507-1509), i.e. +18.5 dBV. */
@@ -284,6 +285,13 @@ enum ntasi_tas2764_status {
  * input for which this returns something unsafe.
  */
 uint8_t ntasi_tas2764_clamp_dvc(unsigned int requested);
+
+/*
+ * Convert a speakerguardd v2 ceiling (centi-dB, <= 0, 50 cdB/step) into a raw
+ * DVC register value clamped to [NTASI_TAS2764_DVC_FLOOR, NTASI_TAS2764_DVC_CHIP_MAX],
+ * rounding toward quieter attenuation so hardware never exceeds the grant.
+ */
+uint8_t ntasi_tas2764_dvc_for_ceiling(int32_t ceiling_cdb);
 
 /*
  * Clamp a requested analog gain *field* value (not a register value) into

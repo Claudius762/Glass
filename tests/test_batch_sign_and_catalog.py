@@ -36,6 +36,16 @@ Failure modes guarded (written before production implementation):
        missing .inf / [SourceDisksFiles] <HASH> entries).
   FM10: Manifest / SHA256SUMS integrity mismatch, package name collisions, or
         broken tools/driver CLI wiring.
+  FM11: Full-SKU signing blocked by intentionally PE-only base drivers
+        (cpufreq-pep / AppleCpuFreqPep and tso / AppleTso) that build .sys
+        without .inf, or flat build slug mismatches (e.g. apple-cpufreq-pep).
+  FM12: PE-only fallback masking a genuinely missing .inf on an INF-bearing
+        driver (e.g. AppleAvd) or an unknown --package directory.
+  FM13: PE-only package missing <Canonical>.sys, non-PE corrupt .sys,
+        case-mismatch/ambiguity, or leaking .pdb/.unsigned.sys/.pfx artifacts.
+  FM14: PE-only Authenticode signing / subject verification failures or
+        requiring makecat/QEMU when all selected packages are PE-only
+        (catalog_count == 0).
 """
 
 from __future__ import annotations
@@ -945,6 +955,348 @@ class RealHostOsslSignCodeTests(unittest.TestCase):
             )
             mod.embed_sign_pe(hal_pe, hal_spec, ossl, description="Test HAL Extension")
             mod.verify_pe_signature(hal_pe, hal_spec, ossl)
+
+
+class PeOnlyAndFullSkuSigningTests(unittest.TestCase):
+    def _run_tool(self, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(TOOL_PATH), *args],
+            cwd=REPO,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
+
+    def _populate_full_sku_build_tree(self, build_root: Path, sku: str) -> dict:
+        """Build a synthetic full-SKU profile build tree matching every driver in `sku`."""
+        res = subprocess.run(
+            [sys.executable, str(DRIVER_CLI), "profile", "show", sku, "--json"],
+            cwd=REPO,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        profile = json.loads(res.stdout)
+        pe_bytes = make_minimal_arm64_pe()
+        mod = load_tool_module()
+        sku_root = build_root / "profiles" / sku
+
+        def _stage_inf_pkg(pkg_name: str, dst_dir: Path) -> None:
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            src_dir = DRIVERS_DIR / pkg_name
+            if pkg_name == "AppleAgxWddm":
+                # Render Triton INF so render_inf.py --check validates layout without needing
+                # a real Mesa-compiled AuroraD3D11.dll export table.
+                rendered = subprocess.check_output(
+                    [sys.executable, str(DRIVERS_DIR / "AppleAgxWddm" / "render_inf.py"), "triton"],
+                    cwd=REPO,
+                    text=True,
+                )
+                inf_path = dst_dir / "AppleAgxWddm.inf"
+                inf_path.write_text(rendered, encoding="utf-8")
+                parsed = mod.parse_inf(inf_path)
+                for rel in parsed.source_files:
+                    target = dst_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if rel.lower().endswith(".json"):
+                        target.write_text('{"icd": true}\n', encoding="utf-8")
+                    else:
+                        target.write_bytes(pe_bytes)
+                return
+
+            src_infs = sorted(
+                p for p in src_dir.iterdir()
+                if p.is_file() and p.suffix.lower() in (".inf", ".inx")
+            )
+            self.assertTrue(src_infs, f"expected INF/INX in {src_dir}")
+            for src_inf in src_infs:
+                inf_name = src_inf.stem + ".inf"
+                text = (
+                    src_inf.read_text(encoding="utf-8")
+                    .replace("$ARCH$", "arm64")
+                    .replace("$DRIVERVER$", "01/01/2027,1.0.0.0")
+                    .replace("$KMDFVERSION$", "1.33")
+                )
+                inf_path = dst_dir / inf_name
+                inf_path.write_text(text, encoding="utf-8")
+                parsed = mod.parse_inf(inf_path)
+                for rel in parsed.source_files:
+                    target = dst_dir / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if rel.lower().endswith((".sys", ".dll", ".exe")):
+                        target.write_bytes(pe_bytes)
+                    else:
+                        target.write_text("data\n", encoding="utf-8")
+
+        for drv in profile["drivers"]:
+            packages = profile["installer_packages"][drv]
+            if len(packages) > 1:
+                for pkg_name in packages:
+                    _stage_inf_pkg(pkg_name, sku_root / drv / pkg_name)
+                continue
+            canonical = profile["driver_dirs"][drv]
+            src_dir = DRIVERS_DIR / canonical
+            has_src_inf = any(
+                p.is_file() and p.suffix.lower() in (".inf", ".inx")
+                for p in src_dir.iterdir()
+            )
+            dst_dir = sku_root / drv
+            if has_src_inf:
+                _stage_inf_pkg(canonical, dst_dir)
+            else:
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                (dst_dir / f"{canonical}.sys").write_bytes(pe_bytes)
+                (dst_dir / f"{canonical}.pdb").write_bytes(b"DEBUG")
+                (dst_dir / f"{canonical}.unsigned.sys").write_bytes(pe_bytes)
+
+        return profile
+
+    def test_fm11_full_sku_profile_sign_plan_only_across_representative_skus(self) -> None:
+        env = os.environ.copy()
+        env["AGX_WDDM_D3D11_BACKEND"] = "triton"
+        for sku in ("j313", "j516c", "j704", "j813", "j804", "j700", "j773g"):
+            with self.subTest(sku=sku), tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                certs = _create_fake_certs_dir(tmp_path)
+                build_root = tmp_path / "build"
+                profile = self._populate_full_sku_build_tree(build_root, sku)
+
+                res = subprocess.run(
+                    [
+                        sys.executable, str(DRIVER_CLI), "profile", "sign", sku,
+                        "--build-root", str(build_root),
+                        "--certs-dir", str(certs),
+                        "--backend", "plan-only",
+                    ],
+                    cwd=REPO,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                )
+                self.assertEqual(res.returncode, 0, f"{sku} failed:\n{res.stderr}")
+                plan = json.loads(res.stdout)
+                self.assertEqual(plan["sku"], sku)
+                expected_pkgs = {
+                    pkg
+                    for pkgs in profile["installer_packages"].values()
+                    for pkg in pkgs
+                }
+                by_name = {p["name"]: p for p in plan["packages"]}
+                self.assertEqual(set(by_name.keys()), expected_pkgs)
+
+                for pe_pkg in ("AppleCpuFreqPep", "AppleTso"):
+                    self.assertIn(pe_pkg, by_name)
+                    self.assertTrue(by_name[pe_pkg]["pe_only"])
+                    self.assertEqual(by_name[pe_pkg]["catalogs"], [])
+                    self.assertEqual(by_name[pe_pkg]["pe_files"], [f"{pe_pkg}.sys"])
+                    self.assertEqual(by_name[pe_pkg]["cert_role"], "driver")
+                    self.assertEqual(by_name[pe_pkg]["pfx"], "OEM_Test_Cert_2017.pfx")
+
+                # INF-bearing packages still carry catalogs and pe_only=False.
+                self.assertFalse(by_name["AppleNvme"]["pe_only"])
+                self.assertEqual(len(by_name["AppleNvme"]["catalogs"]), 1)
+                self.assertFalse(by_name["AicHal"]["pe_only"])
+                self.assertEqual(by_name["AicHal"]["cert_role"], "hal_extension")
+
+    def test_fm11_fm13_fm14_pe_only_e2e_signing_and_zero_catalog_backend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            certs = _create_fake_certs_dir(tmp_path)
+            pe_bytes = make_minimal_arm64_pe()
+            build_root = tmp_path / "build"
+            sku_root = build_root / "profiles" / "j813"
+
+            # Mix an INF package (avd) with both PE-only packages (cpufreq-pep, tso).
+            avd = sku_root / "avd"
+            avd.mkdir(parents=True)
+            (avd / "AppleAvd.inf").write_text(
+                (DRIVERS_DIR / "AppleAvd" / "AppleAvd.inx").read_text(encoding="utf-8").replace("$ARCH$", "arm64"),
+                encoding="utf-8",
+            )
+            (avd / "AppleAvd.sys").write_bytes(pe_bytes)
+
+            # Test flat build slug discovery (apple-cpufreq-pep) in build_root and
+            # case-insensitive on-disk .sys (appletso.SYS) + junk artifacts in profile dir.
+            pep = build_root / "apple-cpufreq-pep"
+            pep.mkdir(parents=True)
+            (pep / "AppleCpuFreqPep.sys").write_bytes(pe_bytes)
+            (pep / "AppleCpuFreqPep.pdb").write_bytes(b"DEBUG")
+            (pep / "AppleCpuFreqPep.unsigned.sys").write_bytes(pe_bytes)
+            (pep / "rogue.pfx").write_bytes(b"SECRET")
+
+            tso = sku_root / "tso"
+            tso.mkdir(parents=True)
+            (tso / "appletso.SYS").write_bytes(pe_bytes)
+            (tso / "AppleTso.pdb").write_bytes(b"DEBUG")
+
+            log_path = tmp_path / "ossl.log"
+            fake_makecat = tmp_path / "fake-makecat"
+            fake_ossl = tmp_path / "fake-osslsigncode"
+            _write_fake_makecat(fake_makecat)
+            _write_fake_osslsigncode(fake_ossl, log_path)
+
+            out_dir = tmp_path / "signed-mixed"
+            res = self._run_tool(
+                "--sku", "j813",
+                "--only", "avd,cpufreq-pep,tso",
+                "--build-root", str(build_root),
+                "--output-dir", str(out_dir),
+                "--certs-dir", str(certs),
+                "--makecat", str(fake_makecat),
+                "--osslsigncode", str(fake_ossl),
+                "--backend", "local-makecat",
+                "--json",
+            )
+            self.assertEqual(res.returncode, 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}")
+            summary = json.loads(res.stdout)
+            self.assertEqual(summary["package_count"], 3)
+            self.assertEqual(summary["catalog_count"], 1)
+            by_name = {p["name"]: p for p in summary["packages"]}
+            self.assertTrue(all(p["verified"] for p in summary["packages"]))
+            self.assertTrue(by_name["AppleCpuFreqPep"]["pe_only"])
+            self.assertTrue(by_name["AppleTso"]["pe_only"])
+            self.assertEqual(by_name["AppleCpuFreqPep"]["catalogs"], [])
+            self.assertEqual(by_name["AppleTso"]["catalogs"], [])
+
+            # Output contains ONLY canonical signed .sys for PE-only packages (no .cat/.cdf/.pdb/.pfx).
+            self.assertEqual([p.name for p in (out_dir / "AppleCpuFreqPep").iterdir()], ["AppleCpuFreqPep.sys"])
+            self.assertEqual([p.name for p in (out_dir / "AppleTso").iterdir()], ["AppleTso.sys"])
+            self.assertEqual(list(out_dir.rglob("*.pfx")), [])
+
+            calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            signed_inputs = {c["in"] for c in calls if c["op"] == "sign"}
+            self.assertEqual(signed_inputs, {"AppleAvd.sys", "AppleAvd.cat", "AppleCpuFreqPep.sys", "AppleTso.sys"})
+
+            # FM14: PE-only subset with --backend qemu must NOT require qemu/winpe/makecat at all!
+            out_pe_only = tmp_path / "signed-pe-only"
+            clean_env = {
+                k: v for k, v in os.environ.items()
+                if k not in ("MAKECAT", "SDK_ROOT", "QEMU", "UEFI_CODE", "WINDOWS_SETUP_TREE", "AURORA_ASAHI_WORKSPACE")
+            }
+            res_pe_only = self._run_tool(
+                "--sku", "j813",
+                "--only", "cpufreq-pep,tso",
+                "--build-root", str(build_root),
+                "--output-dir", str(out_pe_only),
+                "--certs-dir", str(certs),
+                "--osslsigncode", str(fake_ossl),
+                "--backend", "qemu",
+                "--json",
+                env=clean_env,
+            )
+            self.assertEqual(res_pe_only.returncode, 0, f"stderr:\n{res_pe_only.stderr}")
+            pe_summary = json.loads(res_pe_only.stdout)
+            self.assertEqual(pe_summary["package_count"], 2)
+            self.assertEqual(pe_summary["catalog_count"], 0)
+            self.assertTrue((out_pe_only / "AppleCpuFreqPep" / "AppleCpuFreqPep.sys").is_file())
+            self.assertTrue((out_pe_only / "AppleTso" / "AppleTso.sys").is_file())
+            self.assertTrue((out_pe_only / "MANIFEST.json").is_file())
+            self.assertTrue((out_pe_only / "SHA256SUMS.txt").is_file())
+
+            # --packages-dir pointing directly at a PE-only directory matches symmetrically with INF dirs.
+            res_direct_dir = self._run_tool(
+                "--packages-dir", str(tso),
+                "--certs-dir", str(certs),
+                "--backend", "plan-only",
+            )
+            self.assertEqual(res_direct_dir.returncode, 0, res_direct_dir.stderr)
+            direct_plan = json.loads(res_direct_dir.stdout)
+            self.assertEqual([p["name"] for p in direct_plan["packages"]], ["AppleTso"])
+            self.assertTrue(direct_plan["packages"][0]["pe_only"])
+
+    def test_fm12_fm13_fail_closed_for_missing_inf_and_broken_pe_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            certs = _create_fake_certs_dir(tmp_path)
+            pe_bytes = make_minimal_arm64_pe()
+            build_root = tmp_path / "build"
+            sku_root = build_root / "profiles" / "j813"
+
+            # 1. FM12: INF-bearing driver (avd) has .sys ONLY, missing .inf -> MUST fail closed!
+            avd = sku_root / "avd"
+            avd.mkdir(parents=True)
+            (avd / "AppleAvd.sys").write_bytes(pe_bytes)
+            r_avd_sku = self._run_tool(
+                "--sku", "j813", "--only", "avd",
+                "--build-root", str(build_root),
+                "--certs-dir", str(certs),
+                "--backend", "plan-only",
+            )
+            self.assertNotEqual(r_avd_sku.returncode, 0)
+            self.assertIn("avd", r_avd_sku.stderr.lower())
+
+            r_avd_pkg = self._run_tool(
+                "--package", str(avd),
+                "--certs-dir", str(certs),
+                "--backend", "plan-only",
+            )
+            self.assertNotEqual(r_avd_pkg.returncode, 0)
+            self.assertIn(".inf", r_avd_pkg.stderr.lower())
+
+            # 2. FM12: Unknown --package with .sys and no .inf -> MUST fail closed!
+            unknown = tmp_path / "RandomDriver"
+            unknown.mkdir()
+            (unknown / "RandomDriver.sys").write_bytes(pe_bytes)
+            r_unknown = self._run_tool(
+                "--package", str(unknown),
+                "--certs-dir", str(certs),
+                "--backend", "plan-only",
+            )
+            self.assertNotEqual(r_unknown.returncode, 0)
+            self.assertIn(".inf", r_unknown.stderr.lower())
+
+            # 3. FM13: PE-only driver missing .sys (only .pdb and .unsigned.sys) -> MUST fail closed!
+            tso_missing = sku_root / "tso"
+            tso_missing.mkdir(parents=True)
+            (tso_missing / "AppleTso.pdb").write_bytes(b"DEBUG")
+            (tso_missing / "AppleTso.unsigned.sys").write_bytes(pe_bytes)
+            r_tso_missing = self._run_tool(
+                "--sku", "j813", "--only", "tso",
+                "--build-root", str(build_root),
+                "--certs-dir", str(certs),
+                "--backend", "plan-only",
+            )
+            self.assertNotEqual(r_tso_missing.returncode, 0)
+            self.assertIn("tso", r_tso_missing.stderr.lower())
+
+            # 4. FM13: PE-only driver with corrupt non-PE or truncated/bogus MZ-prefixed .sys -> MUST fail closed!
+            pep_corrupt = sku_root / "cpufreq-pep"
+            pep_corrupt.mkdir(parents=True)
+            bogus_mz_hdr = bytearray(0x80)
+            bogus_mz_hdr[0:2] = b"MZ"
+            struct.pack_into("<I", bogus_mz_hdr, 0x3C, 0x40)
+            bogus_mz_hdr[0x40:0x44] = b"NOPE"
+            for bad_label, bad_bytes in (
+                ("non-mz", b"NOT-A-PE-BINARY"),
+                ("truncated-mz", b"MZ-TRUNCATED"),
+                ("bogus-pe-sig", bytes(bogus_mz_hdr)),
+            ):
+                with self.subTest(corrupt_pe=bad_label):
+                    (pep_corrupt / "AppleCpuFreqPep.sys").write_bytes(bad_bytes)
+                    r_pep_corrupt = self._run_tool(
+                        "--sku", "j813", "--only", "cpufreq-pep",
+                        "--build-root", str(build_root),
+                        "--certs-dir", str(certs),
+                        "--backend", "plan-only",
+                    )
+                    self.assertNotEqual(r_pep_corrupt.returncode, 0, bad_label)
+                    self.assertIn("pe", r_pep_corrupt.stderr.lower(), bad_label)
+
+            # 5. FM14: PE-only package signed with wrong cert subject -> MUST fail closed!
+            (tso_missing / "AppleTso.sys").write_bytes(pe_bytes)
+            bad_ossl = tmp_path / "bad-ossl"
+            _write_fake_osslsigncode(bad_ossl, tmp_path / "bad.log", wrong_subject=True)
+            r_bad_cert = self._run_tool(
+                "--sku", "j813", "--only", "tso",
+                "--build-root", str(build_root),
+                "--output-dir", str(tmp_path / "out-bad-pe"),
+                "--certs-dir", str(certs),
+                "--osslsigncode", str(bad_ossl),
+                "--backend", "local-makecat",
+            )
+            self.assertNotEqual(r_bad_cert.returncode, 0)
+            self.assertIn("signer", r_bad_cert.stderr.lower())
+            self.assertFalse((tmp_path / "out-bad-pe" / "MANIFEST.json").exists())
 
 
 class ToolsDriverCliWiringTests(unittest.TestCase):

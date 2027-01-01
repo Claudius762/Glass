@@ -1456,6 +1456,9 @@ static VOID AgxwG17PopulateBackendConfig(const struct agxw_hardware_profile *Pro
 {
     if (Profile == NULL || Config == NULL)
         return;
+    /* Backend selector ONLY (1u = J516C/T8122/T8132, 2u = J514S on agxw_g15).
+     * Never treat is_g15c as a chassis/fan indicator: T8122/T8132 include
+     * fanless MacBook Airs; active fan presence comes strictly from SMC. */
     Config->is_g15c = (Profile->id == AGXW_PROFILE_J514S)
                           ? 2u
                           : (agxw_profile_is_g15(Profile) ? 1u : 0u);

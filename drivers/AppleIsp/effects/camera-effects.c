@@ -21,6 +21,8 @@ struct camera_effects {
 	uint8_t *copy, *clean;
 	struct noise_filter *noise;
 	struct desk_view *desk;
+	struct desk_view_params desk_params;
+	bool has_desk_params;
 	bool cleaning;
 
 	struct framer framer;
@@ -185,6 +187,19 @@ static float limit(float v, float lo, float hi)
 	return !(v > lo) ? lo : v > hi ? hi : v;
 }
 
+static bool desk_params_equal(const struct desk_view_params *a,
+			      const struct desk_view_params *b)
+{
+	return a->sensor_w == b->sensor_w &&
+	       a->sensor_h == b->sensor_h &&
+	       a->focal_px == b->focal_px &&
+	       a->radial_k1 == b->radial_k1 &&
+	       a->radius_limit == b->radius_limit &&
+	       a->tilt_up_deg == b->tilt_up_deg &&
+	       a->z_near == b->z_near &&
+	       a->z_far == b->z_far;
+}
+
 bool camera_effects_run(struct camera_effects *e, uint8_t *y, uint32_t stride_y,
 			uint8_t *uv, uint32_t stride_uv, uint64_t time_ns,
 			const struct camera_settings *set, struct camera_window *shown)
@@ -220,10 +235,27 @@ bool camera_effects_run(struct camera_effects *e, uint8_t *y, uint32_t stride_y,
 		win = (struct window) { 0, 0, w, h };
 	}
 
-	if (desk && !e->desk) {
-		e->desk = desk_view_create(w, h);
+	if (desk) {
+		struct desk_view_params want_params;
+
+		if (set->desk_params)
+			want_params = *set->desk_params;
+		else
+			desk_view_params_default(&want_params);
+
+		if (e->desk && (!e->has_desk_params || !desk_params_equal(&e->desk_params, &want_params))) {
+			desk_view_destroy(e->desk);
+			e->desk = NULL;
+			e->has_desk_params = false;
+		}
 		if (!e->desk) {
-			desk = ok = false;
+			e->desk = desk_view_create(w, h, &want_params);
+			if (!e->desk) {
+				desk = ok = false;
+			} else {
+				e->desk_params = want_params;
+				e->has_desk_params = true;
+			}
 		}
 	}
 

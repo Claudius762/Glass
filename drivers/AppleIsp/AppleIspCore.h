@@ -64,6 +64,13 @@
  */
 #define NTASI_ISP_PMU_BASE 0x290284000ull
 #define NTASI_ISP_PMGR_EAST_BASE 0x290280000ull
+#define NTASI_ISP_DART_LLT_BASE  0x3860e8000ull
+#define NTASI_ISP_DART_BULK_BASE 0x3860f4000ull
+#define NTASI_ISP_DART_RT_BASE   0x3860fc000ull
+#define NTASI_ISP_DART_REG_SIZE  0x4000u
+
+#define NTASI_ISP_T6020_CHIP_ID      0x6020u
+#define NTASI_ISP_T6020_RES_REQUIRED 8u
 
 /* -- firmware carveout (live ADT, sha256 93d96b4a...) --------------------- */
 /*
@@ -487,5 +494,19 @@ uint32_t ntasi_isp_irq_mask_offset(uint32_t index);
 bool ntasi_isp_setfile_is_imx958(const uint8_t *buf, size_t len);
 uint32_t ntasi_isp_setfile_fixup_h17(uint8_t *buf, size_t len);
 uint32_t ntasi_isp_setfile_chain_end(const uint8_t *buf, size_t len);
+
+/*
+ * Fail-closed gate for the legacy J414s / T6020 (NTAS0090) ISP path.
+ *
+ * Returns true ONLY when live ADT ChipId is 0x6020 (or 0 when live ADT is
+ * unavailable on legacy J414s) AND _CRS carries the exact verified 8-window
+ * T6020 signature in SSDT order with each window >= its minimum required length.
+ * Any other recognized ChipId (even with spoofed windows) or any mismatched,
+ * resource-less, short, extra, or undersized _CRS fails closed (returns false).
+ */
+bool ntasi_isp_t6020_legacy_allowed(uint32_t adt_chip_id,
+                                    const uint64_t *mem_bases,
+                                    const uint64_t *mem_lens,
+                                    uint32_t mem_count);
 
 #endif /* NTASI_APPLE_ISP_CORE_H */

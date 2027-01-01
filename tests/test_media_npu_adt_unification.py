@@ -34,11 +34,15 @@ import unittest
 
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_J516C_ADT = Path(
-    "/Volumes/Untitled/aurora-silicon/j516c/reference/"
-    "adt-26B123-20261117/share/DeviceTree.j516cap.adt"
-)
 APPLE_ADT_MAP_BYTES_LARGE = 0x98000  # 608 KiB
+
+
+def _resolve_j516c_adt_path() -> Path | None:
+    adt_env = os.environ.get("J516C_ADT_PATH") or os.environ.get("AURORA_J516C_ADT")
+    if not adt_env:
+        return None
+    path = Path(adt_env)
+    return path if path.is_file() else None
 
 
 def _align4(n: int) -> int:
@@ -871,9 +875,8 @@ def _write_synthetic_adts(tmpdir: Path) -> dict[str, Path]:
 
 class MediaNpuAdtUnificationTests(unittest.TestCase):
     def test_host_c_adt_discovery_real_j516c_and_synthetic(self) -> None:
-        adt_env = os.environ.get("AURORA_J516C_ADT")
-        j516c_path = Path(adt_env) if adt_env else DEFAULT_J516C_ADT
-        j516c_arg = str(j516c_path) if j516c_path.is_file() else "NONE"
+        j516c_path = _resolve_j516c_adt_path()
+        j516c_arg = str(j516c_path) if j516c_path is not None else "NONE"
 
         with tempfile.TemporaryDirectory(prefix="media-npu-adt-") as td:
             tmpdir = Path(td)

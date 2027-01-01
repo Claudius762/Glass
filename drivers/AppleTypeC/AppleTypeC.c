@@ -561,6 +561,7 @@ AppleTypeCSelectProfile(uint32_t ChipId, const AURA_USBC_ADT_HW_DESC *HwDesc)
     case 0x8142u:
         return &kTypecProfileT8142;
     case 0x6050u:
+    case 0x6051u:
         return &kTypecProfileT6050;
     case 0x8122u:
         return &kTypecProfileT8122;

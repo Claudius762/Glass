@@ -23,9 +23,12 @@ struct camera_window {
 	float x, y, size;
 };
 
+struct desk_view_params;
+
 struct camera_settings {
 	bool clean;     /* noise filter */
 	bool desk_view; /* ultra-wide lens dewarp + top-down desk homography */
+	const struct desk_view_params *desk_params; /* NULL uses J813/IMX958 defaults */
 	enum camera_view view;
 	struct camera_window window;
 };

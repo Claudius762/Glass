@@ -16,6 +16,7 @@
 #include <mfapi.h>
 #include <mferror.h>
 
+#include "../AppleIspDeskViewCaps.h"
 #include "device-transform.h"
 #include "camera-effects.h"
 #include "desk-view.h"
@@ -23,6 +24,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+
+/* {0D5B2F22-9E31-4F7A-9C2E-4B1F1C9A5D80} -- AppleIsp Desk View capability handshake */
+static const GUID kPropSetDeskView = NTASI_ISP_DESKVIEW_PROPSET_GUID_INIT;
 
 /* {F999BBEE-2FF7-4A10-B82A-5D106EC6523A} -- Apple FaceTime Camera */
 static const CLSID kPluginClsid = {
@@ -430,6 +434,11 @@ public:
         }
         Drop(streamControl);
         Drop(stream);
+        bool deskSwDewarp = false;
+        desk_view_params deskParams = {};
+        desk_view_params_default(&deskParams);
+        if (SUCCEEDED(hr) && m_deskView)
+            QueryDeskViewCaps(control, deskSwDewarp, deskParams);
         if (SUCCEEDED(hr)) {
             Lock lock(m_lock);
 
@@ -442,6 +451,8 @@ public:
                 m_control = Keep(control);
                 m_attributes = Keep(own);
                 m_id = id;
+                m_deskSoftwareDewarp = deskSwDewarp;
+                m_deskParams = deskParams;
             }
         }
         Drop(own);
@@ -881,6 +892,69 @@ private:
         m_deskRgbBuf = nullptr;
         std::free(m_deskRgbBuf2);
         m_deskRgbBuf2 = nullptr;
+        std::free(m_zoomRgbX);
+        m_zoomRgbX = nullptr;
+    }
+
+    /*
+     * Query AppleIsp.sys for Desk View hardware capability and optical
+     * intrinsics.  Must be called without holding m_lock / m_effectsLock.
+     *
+     * - When the driver reports HW_TILE_GDC (e.g. T8132 BesProc Tile GDC),
+     *   bypass software dewarp so frames are never double-warped.
+     * - When the driver reports SUPPORTED + HAS_INTRINSICS without HW_TILE_GDC,
+     *   convert its fixed-point intrinsics to double and pass to desk_view_create().
+     * - Only when speaking to an older AppleIsp.sys that returns PROPSET_NOT_FOUND
+     *   / NOT_FOUND, fall back to the J813/IMX958 defaults for backward compatibility.
+     */
+    static void QueryDeskViewCaps(IKsControl *control, bool &swDewarp, desk_view_params &params)
+    {
+        swDewarp = false;
+        desk_view_params_default(&params);
+        if (!control)
+            return;
+
+        KSPROPERTY prop = {};
+        NTASI_ISP_DESKVIEW_CAPS caps = {};
+        ULONG returned = 0;
+
+        prop.Set = kPropSetDeskView;
+        prop.Id = NTASI_ISP_PROPERTY_DESKVIEW_CAPS;
+        prop.Flags = KSPROPERTY_TYPE_GET;
+        const HRESULT hr = control->KsProperty(&prop, sizeof(prop), &caps, sizeof(caps), &returned);
+
+        if (hr == S_OK && returned >= sizeof(caps) &&
+            caps.Version == NTASI_ISP_DESKVIEW_CAPS_VERSION &&
+            caps.Size >= sizeof(caps)) {
+            if ((caps.Flags & NTASI_ISP_DESKVIEW_FLAG_HW_TILE_GDC) != 0u ||
+                (caps.Flags & NTASI_ISP_DESKVIEW_FLAG_SUPPORTED) == 0u ||
+                (caps.Flags & NTASI_ISP_DESKVIEW_FLAG_HAS_INTRINSICS) == 0u) {
+                swDewarp = false;
+                return;
+            }
+            desk_view_params queried = {};
+            queried.sensor_w = (double)caps.SensorW;
+            queried.sensor_h = (double)caps.SensorH;
+            queried.focal_px = (double)caps.FocalMilliPx / (double)NTASI_ISP_DESKVIEW_SCALE_MILLI;
+            queried.radial_k1 = (double)caps.RadialK1Micro / (double)NTASI_ISP_DESKVIEW_SCALE_MICRO;
+            queried.radius_limit = (double)caps.RadiusLimitMilliPx / (double)NTASI_ISP_DESKVIEW_SCALE_MILLI;
+            queried.tilt_up_deg = (double)caps.TiltUpMilliDeg / (double)NTASI_ISP_DESKVIEW_SCALE_MILLI;
+            queried.z_near = (double)caps.ZNearMicro / (double)NTASI_ISP_DESKVIEW_SCALE_MICRO;
+            queried.z_far = (double)caps.ZFarMicro / (double)NTASI_ISP_DESKVIEW_SCALE_MICRO;
+            if (desk_view_params_valid(&queried)) {
+                params = queried;
+                swDewarp = true;
+            }
+            return;
+        }
+
+        if (hr == HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND) ||
+            hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) ||
+            hr == (HRESULT)0xD0000230L || /* HRESULT_FROM_NT(STATUS_PROPSET_NOT_FOUND) */
+            hr == (HRESULT)0xD0000225L) { /* HRESULT_FROM_NT(STATUS_NOT_FOUND) */
+            desk_view_params_default(&params);
+            swDewarp = true;
+        }
     }
 
     void ReleaseAll()
@@ -1112,7 +1186,8 @@ private:
 
     void ApplyEffects(IMFSample *sample)
     {
-        camera_settings set;
+        camera_settings set = {};
+        desk_view_params deskParams = {};
         camera_window shown = { 0, 0, 1 };
         LONGLONG time = 0;
         Lock effects(m_effectsLock);
@@ -1121,12 +1196,48 @@ private:
             return;
         if (m_deskView && m_rgb32) {
             camera_window win;
+            bool swDewarp;
             {
                 Lock lock(m_lock);
                 win = m_window;
+                swDewarp = m_deskSoftwareDewarp;
+                deskParams = m_deskParams;
+            }
+            if (!swDewarp) {
+                if (win.size >= 1.0f) {
+                    Lock lock(m_lock);
+                    m_shown = shown;
+                    return;
+                }
+                if (m_width < 32u || m_height < 32u || m_width > 4096u || m_height > 4096u ||
+                    ((m_width | m_height) & 1u) != 0u)
+                    return;
+                const size_t rowBytes = (size_t)m_width * 4u;
+                const size_t frameBytes = rowBytes * (size_t)m_height;
+
+                if (!m_deskRgbBuf)
+                    m_deskRgbBuf = static_cast<BYTE *>(std::malloc(frameBytes));
+                if (!m_zoomRgbX)
+                    m_zoomRgbX = static_cast<uint16_t *>(std::malloc((size_t)m_width * sizeof(uint16_t)));
+                if (!m_deskRgbBuf || !m_zoomRgbX)
+                    return;
+                OpenRgb32Picture pic(sample, m_width, m_height, m_rgbDefaultStride);
+
+                if (!pic.row0)
+                    return;
+                for (UINT32 r = 0; r < m_height; r++)
+                    std::memcpy(m_deskRgbBuf + (size_t)r * rowBytes, pic.row0 + (ptrdiff_t)r * pic.stride, rowBytes);
+                desk_view_zoom_rgb32_frame(m_width, m_height, m_zoomRgbX,
+                                           m_deskRgbBuf, (ptrdiff_t)rowBytes,
+                                           pic.row0, pic.stride,
+                                           win.x, win.y, win.size);
+                shown = win;
+                Lock lock(m_lock);
+                m_shown = shown;
+                return;
             }
             if (!m_deskRgb)
-                m_deskRgb = desk_view_create(m_width, m_height);
+                m_deskRgb = desk_view_create(m_width, m_height, &deskParams);
             if (!m_deskRgb)
                 return;
             const size_t rowBytes = (size_t)m_width * 4u;
@@ -1169,7 +1280,9 @@ private:
             Lock lock(m_lock);
 
             set.clean = m_noise != kDenoisingOff && m_slowEnough;
-            set.desk_view = m_deskView;
+            set.desk_view = m_deskView && m_deskSoftwareDewarp;
+            deskParams = m_deskParams;
+            set.desk_params = &deskParams;
             set.view = (!m_deskView && m_follow) ? CAMERA_VIEW_FOLLOW : CAMERA_VIEW_FIXED;
             set.window = m_window;
         }
@@ -1380,12 +1493,15 @@ private:
     camera_effects *m_effects = nullptr;
     desk_view *m_deskRgb = nullptr;
     BYTE *m_deskRgbBuf = nullptr, *m_deskRgbBuf2 = nullptr;
+    uint16_t *m_zoomRgbX = nullptr;
     UINT32 m_width = 0, m_height = 0, m_defaultStride = 0;
     LONG m_rgbDefaultStride = 0;
     bool m_nv12 = false, m_rgb32 = false, m_slowEnough = false;
 
     ULONGLONG m_noise = kDenoisingAuto;
     bool m_deskView = false;
+    bool m_deskSoftwareDewarp = false;
+    desk_view_params m_deskParams = {};
     bool m_follow = false;
     camera_window m_window = { 0, 0, 1 }, m_shown = { 0, 0, 1 };
 };

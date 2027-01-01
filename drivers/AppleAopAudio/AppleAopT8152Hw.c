@@ -2691,10 +2691,10 @@ static BOOLEAN T8152SpeakerOutputPermitted(PNTASI_AOP_T8152_STATE State)
                ? TRUE : FALSE;
 }
 
-static ULONG T8152ReadSpeakerDvcFloorRegistry(WDFDEVICE Device)
+static ULONG T8152ReadSpeakerDvcFloorRegistry(WDFDEVICE Device, ULONG HandoffDvcFloor)
 {
     WDFKEY key = NULL;
-    ULONG value = NTASI_TAS2764_DVC_FLOOR;
+    ULONG value = ntasi_t8152_clamp_dvc(0u, HandoffDvcFloor);
     DECLARE_CONST_UNICODE_STRING(name, L"SpeakerDvcFloorRaw");
     NTSTATUS status;
 
@@ -2706,11 +2706,26 @@ static ULONG T8152ReadSpeakerDvcFloorRegistry(WDFDEVICE Device)
         ULONG tmp = 0u;
         if (NT_SUCCESS(WdfRegistryQueryULong(key, &name, &tmp)) &&
             tmp <= NTASI_TAS2764_DVC_CHIP_MAX) {
-            value = tmp;
+            /* Clamp against the compiled and handoff safety floors so registry
+             * can only tighten attenuation, never override to 0 dB full scale. */
+            value = ntasi_t8152_clamp_dvc(tmp, HandoffDvcFloor);
         }
         WdfRegistryClose(key);
     }
     return value;
+}
+
+static VOID T8152RefreshSpeakerPolicyLocked(PNTASI_AOP_T8152_STATE State)
+{
+    State->SpeakerAudibleReg = T8152ReadSpeakerAudibleRegistry(State->Device);
+    State->SpeakerguardRequiredReg = T8152ReadSpeakerguardRequiredRegistry(State->Device);
+    if (State->SpeakerguardRequiredReg != 0u &&
+        State->SpeakerAudibleReg == 1u) {
+        State->EffectiveDvcFloor =
+            T8152ReadSpeakerDvcFloorRegistry(State->Device, State->Handoff.dvc_floor);
+    } else {
+        State->EffectiveDvcFloor = ntasi_t8152_clamp_dvc(0u, State->Handoff.dvc_floor);
+    }
 }
 
 static NTSTATUS T8152AmpsInit(PNTASI_AOP_T8152_STATE State)
@@ -2722,14 +2737,7 @@ static NTSTATUS T8152AmpsInit(PNTASI_AOP_T8152_STATE State)
     UCHAR baseDvc;
     NTSTATUS status;
 
-    State->SpeakerAudibleReg = T8152ReadSpeakerAudibleRegistry(State->Device);
-    State->SpeakerguardRequiredReg = T8152ReadSpeakerguardRequiredRegistry(State->Device);
-    if (State->SpeakerguardRequiredReg != 0u &&
-        State->SpeakerAudibleReg == 1u) {
-        State->EffectiveDvcFloor = T8152ReadSpeakerDvcFloorRegistry(State->Device);
-    } else {
-        State->EffectiveDvcFloor = ntasi_t8152_clamp_dvc(0u, State->Handoff.dvc_floor);
-    }
+    T8152RefreshSpeakerPolicyLocked(State);
 
     gainMax = (State->Handoff.amp_gain_max > 0u &&
                State->Handoff.amp_gain_max <= NTASI_TAS2764_AMP_GAIN_MAX)
@@ -5275,6 +5283,7 @@ static NTSTATUS T8152StartFirmware(PNTASI_AOP_T8152_STATE st, BOOLEAN FirstStart
     st->Stage = 6u;
     if (FirstStart)
         T8152ReadAdtIdentity(st);
+    T8152RefreshSpeakerPolicyLocked(st);
     if ((st->Handoff.flags & J804_AUDIO_FLAG_SPKR_READY) != 0u) {
         /* A speaker fault stays latched until the next real boot: neither hibernation
          * nor a new driver (H11) must be a way to clear it. */
@@ -5417,6 +5426,8 @@ NTSTATUS AppleAopT8152PrepareHardware(PNTASI_AOP_ADAPTER Adapter,
     RtlZeroMemory(st, sizeof(*st));
     st->Parent = Adapter;
     st->Device = Adapter->Device;
+    st->SpeakerguardRequiredReg = 1u;
+    st->EffectiveDvcFloor = NTASI_TAS2764_DVC_FLOOR;
     Adapter->T8152 = st;
     Adapter->T8152Memory = st;
     Adapter->IsT8152 = TRUE;
@@ -6306,9 +6317,9 @@ NTSTATUS AppleAopT8152Sgv2GetInfo(PNTASI_AOP_T8152_STATE State, PNTASI_MCA_SGV2_
 
     WdfWaitLockAcquire(State->CtrlLock, NULL);
 
-    /* Refresh SpeakerAudible at PASSIVE_LEVEL so a registry toggle is visible immediately. */
-    State->SpeakerAudibleReg = T8152ReadSpeakerAudibleRegistry(State->Device);
-    State->SpeakerguardRequiredReg = T8152ReadSpeakerguardRequiredRegistry(State->Device);
+    /* Refresh SpeakerAudible / SpeakerguardRequired / EffectiveDvcFloor at PASSIVE_LEVEL
+     * so live registry toggles are visible immediately. */
+    T8152RefreshSpeakerPolicyLocked(State);
 
     now = T8152Now100ns();
     RtlZeroMemory(Info, sizeof(*Info));
@@ -6498,8 +6509,9 @@ NTSTATUS AppleAopT8152Sgv2RenewLease(PNTASI_AOP_T8152_STATE State,
 
     WdfWaitLockAcquire(State->CtrlLock, NULL);
 
-    /* Re-read SpeakerAudible opt-in at PASSIVE_LEVEL so live changes take effect cleanly. */
-    State->SpeakerAudibleReg = T8152ReadSpeakerAudibleRegistry(State->Device);
+    /* Re-read SpeakerAudible opt-in and re-evaluate EffectiveDvcFloor at PASSIVE_LEVEL
+     * so live changes take effect cleanly without reboot. */
+    T8152RefreshSpeakerPolicyLocked(State);
 
     WdfSpinLockAcquire(State->DmaLock);
     ntasi_sgv2_set_audible_opt_in(&State->Sgv2,

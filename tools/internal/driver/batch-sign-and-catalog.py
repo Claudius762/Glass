@@ -347,8 +347,20 @@ def select_cert_spec(package_name: str, infs: list[InfMetadata], certs_dir: Path
 
 
 def is_pe_file(path: Path) -> bool:
-    with path.open("rb") as fh:
-        return fh.read(2) == b"MZ"
+    """Return True iff path has a valid DOS MZ header pointing to a PE\\0\\0 COFF header."""
+    try:
+        with path.open("rb") as fh:
+            dos = fh.read(0x40)
+            if len(dos) < 0x40 or dos[:2] != b"MZ":
+                return False
+            e_lfanew = struct.unpack_from("<I", dos, 0x3C)[0]
+            if e_lfanew < 0x40:
+                return False
+            fh.seek(e_lfanew)
+            pe_hdr = fh.read(24)
+            return len(pe_hdr) == 24 and pe_hdr[:4] == b"PE\x00\x00"
+    except OSError:
+        return False
 
 
 def pe_has_embedded_signature(path: Path) -> bool:
@@ -629,6 +641,52 @@ def _list_direct_infs(directory: Path) -> list[Path]:
     )
 
 
+def _is_pe_only_driver(canonical_name: str) -> bool:
+    """Return True iff `drivers/<canonical_name>` intentionally builds PE-only (no .inf/.inx)."""
+    src_dir = REPO_ROOT / "drivers" / canonical_name
+    if not src_dir.is_dir() or not (src_dir / "build-macos.sh").is_file():
+        return False
+    return not any(
+        p.is_file() and p.suffix.lower() in (".inf", ".inx")
+        for p in src_dir.rglob("*")
+    )
+
+
+def _has_direct_sys(directory: Path, canonical_name: str) -> bool:
+    if not directory.is_dir():
+        return False
+    target = f"{canonical_name}.sys".lower()
+    return any(
+        p.is_file() and p.name.lower() == target and not p.name.startswith(".")
+        for p in directory.iterdir()
+    )
+
+
+def _match_pe_only_dir(directory: Path, drivers_map: dict[str, str]) -> str | None:
+    """Match a directory name to a known repo PE-only driver containing <Canonical>.sys."""
+    if not directory.is_dir():
+        return None
+    dir_low = directory.name.lower()
+    dir_compact = dir_low.replace("-", "").replace("_", "")
+
+    candidates: list[str] = []
+    if dir_low in drivers_map:
+        candidates.append(drivers_map[dir_low])
+    for drv, canonical in drivers_map.items():
+        if canonical in candidates:
+            continue
+        if (
+            dir_low in (canonical.lower(), _camel_to_kebab(canonical), f"apple-{drv}")
+            or dir_compact == canonical.lower()
+        ):
+            candidates.append(canonical)
+
+    for canonical in candidates:
+        if _is_pe_only_driver(canonical) and _has_direct_sys(directory, canonical):
+            return canonical
+    return None
+
+
 def _derive_package_name(
     pkg_dir: Path,
     infs: list[InfMetadata],
@@ -695,12 +753,17 @@ def resolve_source_member(pkg_dir: Path, canonical_rel: str) -> Path:
 def _discover_dirs_under_packages_dir(root: Path) -> list[tuple[Path, str | None]]:
     if not root.is_dir():
         raise BatchSignError(f"--packages-dir does not exist: {root}")
+    drivers_map, _ = _load_repo_driver_maps()
     found: list[tuple[Path, str | None]] = []
 
     def _walk(cur: Path) -> None:
         infs = _list_direct_infs(cur)
         if infs:
             found.append((cur, None))
+            return
+        pe_only_name = _match_pe_only_dir(cur, drivers_map)
+        if pe_only_name is not None:
+            found.append((cur, pe_only_name))
             return
         for child in sorted(cur.iterdir()):
             if not child.is_dir():
@@ -711,6 +774,14 @@ def _discover_dirs_under_packages_dir(root: Path) -> list[tuple[Path, str | None
 
     _walk(root)
     return found
+
+
+def _probe_matches_package(probe: Path, canonical: str, *, allow_pe_only: bool) -> bool:
+    if _list_direct_infs(probe):
+        return True
+    if allow_pe_only and _has_direct_sys(probe, canonical):
+        return True
+    return False
 
 
 def _discover_dirs_for_sku(
@@ -756,14 +827,22 @@ def _discover_dirs_for_sku(
         if len(packages) > 1:
             # Accept nested profile builds or flat, already split packages.
             for folder in (parent for base in search_bases for parent in (base / drv, base)):
-                if all(_list_direct_infs(folder / name) for name in packages):
+                if all(
+                    _probe_matches_package(folder / name, name, allow_pe_only=_is_pe_only_driver(name))
+                    for name in packages
+                ):
                     resolved.extend((folder / name, name) for name in packages)
                     break
             else:
                 missing.append(drv)
             continue
 
+        allow_pe_only = _is_pe_only_driver(canonical)
         candidates = [canonical, drv, _camel_to_kebab(canonical)]
+        if canonical.startswith("Apple"):
+            apple_slug = f"apple-{drv}"
+            if apple_slug not in candidates:
+                candidates.append(apple_slug)
         if drv == "aic-hal":
             candidates.append("qemu-aic2/package")
 
@@ -771,7 +850,7 @@ def _discover_dirs_for_sku(
         for base in search_bases:
             for cand in candidates:
                 probe = base / cand
-                if _list_direct_infs(probe):
+                if _probe_matches_package(probe, canonical, allow_pe_only=allow_pe_only):
                     hit = probe
                     break
             if hit is not None:
@@ -804,7 +883,7 @@ def build_package_plans(
     certs_dir: Path,
 ) -> list[PackagePlan]:
     if not package_inputs:
-        raise BatchSignError("no driver package directories with .inf files were discovered")
+        raise BatchSignError("no driver package directories were discovered")
 
     drivers_map, _ = _load_repo_driver_maps()
     plans: list[PackagePlan] = []
@@ -819,7 +898,46 @@ def build_package_plans(
 
         inf_paths = _list_direct_infs(pkg_dir)
         if not inf_paths:
-            raise BatchSignError(f"driver package directory contains no .inf files: {pkg_dir}")
+            pe_only_name: str | None = None
+            if explicit_name and _is_pe_only_driver(explicit_name):
+                pe_only_name = explicit_name
+            elif explicit_name is None:
+                pe_only_name = _match_pe_only_dir(pkg_dir, drivers_map)
+
+            if pe_only_name is None:
+                raise BatchSignError(f"driver package directory contains no .inf files: {pkg_dir}")
+
+            pkg_key = pe_only_name.lower()
+            if pkg_key in seen_names:
+                raise BatchSignError(
+                    f"duplicate package name {pe_only_name!r} from {seen_names[pkg_key]} and {pkg_dir}"
+                )
+            seen_names[pkg_key] = pkg_dir
+
+            canonical_sys = f"{pe_only_name}.sys"
+            sys_file = resolve_source_member(pkg_dir, canonical_sys)
+            if not is_pe_file(sys_file):
+                raise BatchSignError(
+                    f"{pe_only_name}: PE-only member {sys_file.name!r} is not a valid PE image"
+                )
+            cert_spec = select_cert_spec(pe_only_name, [], certs_dir)
+            plans.append(
+                PackagePlan(
+                    name=pe_only_name,
+                    source_dir=pkg_dir,
+                    cert_spec=cert_spec,
+                    infs=[],
+                    members={
+                        canonical_sys.lower(): ResolvedMember(
+                            canonical_rel=canonical_sys,
+                            source_path=sys_file,
+                            is_pe=True,
+                        )
+                    },
+                    catalog_jobs=[],
+                )
+            )
+            continue
 
         infs = [parse_inf(p) for p in inf_paths]
         pkg_name = _derive_package_name(pkg_dir, infs, drivers_map, explicit_name=explicit_name)
@@ -1510,6 +1628,7 @@ def _plan_to_dict(plan: PackagePlan) -> dict[str, Any]:
     return {
         "name": plan.name,
         "source_dir": str(plan.source_dir),
+        "pe_only": not plan.infs,
         "cert_role": plan.cert_spec.role,
         "pfx": plan.cert_spec.pfx_path.name,
         "intermediate": plan.cert_spec.intermediate_path.name,
@@ -1612,15 +1731,23 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     if not osslsigncode_bin:
         raise BatchSignError("osslsigncode not found; install osslsigncode or pass --osslsigncode")
 
-    verifier_path = (args.verifier or DEFAULT_VERIFIER).expanduser().resolve()
-    if not verifier_path.is_file():
-        raise BatchSignError(f"missing catalog verifier: {verifier_path}")
+    verifier_path: Path | None = None
+    makecat_path: Path | None = None
+    qemu_assets: tuple[Path, Path, Path] | None = None
 
-    makecat_path = resolve_makecat(args.makecat, args.backend, env)
-    if makecat_path is None or not makecat_path.is_file():
-        raise BatchSignError(
-            f"missing makecat executable for backend {args.backend!r}; pass --makecat or set SDK_ROOT / AURORA_ASAHI_WORKSPACE"
-        )
+    if all_jobs:
+        verifier_path = (args.verifier or DEFAULT_VERIFIER).expanduser().resolve()
+        if not verifier_path.is_file():
+            raise BatchSignError(f"missing catalog verifier: {verifier_path}")
+
+        makecat_path = resolve_makecat(args.makecat, args.backend, env)
+        if makecat_path is None or not makecat_path.is_file():
+            raise BatchSignError(
+                f"missing makecat executable for backend {args.backend!r}; pass --makecat or set SDK_ROOT / AURORA_ASAHI_WORKSPACE"
+            )
+
+        if args.backend == "qemu":
+            qemu_assets = resolve_qemu_assets(args, env)
 
     # Validate every required certificate file upfront before doing any work.
     for plan in plans:
@@ -1630,10 +1757,6 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             raise BatchSignError(
                 f"{plan.name}: missing intermediate certificate {plan.cert_spec.intermediate_path}"
             )
-
-    qemu_assets: tuple[Path, Path, Path] | None = None
-    if args.backend == "qemu":
-        qemu_assets = resolve_qemu_assets(args, env)
 
     signing_time: int | None = args.signing_time
     if signing_time is None and env.get("SOURCE_DATE_EPOCH"):
@@ -1685,54 +1808,57 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
 
         # Step 2: Single-pass catalog generation (ONE QEMU WinPE boot or local makecat).
         backend_meta: dict[str, Any] = {}
-        if args.backend == "local-makecat":
-            _run_local_makecat_backend(staged_out, all_jobs, makecat_path, args.jobs, args.timeout)
-        elif args.backend == "qemu":
-            assert qemu_assets is not None
-            qemu_bin, uefi_code, winpe_iso_tree = qemu_assets
-            qemu_lock = Path(args.qemu_lock or env.get("QEMU_CATALOG_LOCK") or DEFAULT_QEMU_LOCK)
-            backend_meta["winpe"] = _run_qemu_winpe_backend(
-                staged_out,
-                all_jobs,
-                makecat_path,
-                qemu_bin,
-                uefi_code,
-                winpe_iso_tree,
-                qemu_lock,
-                args.timeout,
-            )
-        else:
-            raise BatchSignError(f"unsupported backend: {args.backend}")
-
-        # Step 3: Parallel host catalog signing + verify-catalog-hashes.py verification.
-        plan_by_name = {p.name: p for p in plans}
-
-        def _sign_and_verify_cat(job: CatalogJob) -> tuple[str, str, str]:
-            plan = plan_by_name[job.package_name]
-            pkg_dir = staged_out / job.package_name
-            cat_path = pkg_dir / job.catalog_name
-            sign_catalog(
-                cat_path,
-                plan.cert_spec,
-                osslsigncode_bin,
-                description=f"Aurora Silicon {job.package_name} catalog",
-                signing_time=signing_time,
-            )
-            verify_out = verify_signed_catalog(
-                pkg_dir,
-                job,
-                plan.cert_spec,
-                osslsigncode_bin,
-                verifier_path,
-            )
-            return job.package_name, job.catalog_name, verify_out
-
         verify_logs: dict[tuple[str, str], str] = {}
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-            futs = [pool.submit(_sign_and_verify_cat, job) for job in all_jobs]
-            for fut in as_completed(futs):
-                pkg_name, cat_name, vout = fut.result()
-                verify_logs[(pkg_name, cat_name)] = vout
+        if all_jobs:
+            assert makecat_path is not None
+            assert verifier_path is not None
+            if args.backend == "local-makecat":
+                _run_local_makecat_backend(staged_out, all_jobs, makecat_path, args.jobs, args.timeout)
+            elif args.backend == "qemu":
+                assert qemu_assets is not None
+                qemu_bin, uefi_code, winpe_iso_tree = qemu_assets
+                qemu_lock = Path(args.qemu_lock or env.get("QEMU_CATALOG_LOCK") or DEFAULT_QEMU_LOCK)
+                backend_meta["winpe"] = _run_qemu_winpe_backend(
+                    staged_out,
+                    all_jobs,
+                    makecat_path,
+                    qemu_bin,
+                    uefi_code,
+                    winpe_iso_tree,
+                    qemu_lock,
+                    args.timeout,
+                )
+            else:
+                raise BatchSignError(f"unsupported backend: {args.backend}")
+
+            # Step 3: Parallel host catalog signing + verify-catalog-hashes.py verification.
+            plan_by_name = {p.name: p for p in plans}
+
+            def _sign_and_verify_cat(job: CatalogJob) -> tuple[str, str, str]:
+                plan = plan_by_name[job.package_name]
+                pkg_dir = staged_out / job.package_name
+                cat_path = pkg_dir / job.catalog_name
+                sign_catalog(
+                    cat_path,
+                    plan.cert_spec,
+                    osslsigncode_bin,
+                    description=f"Aurora Silicon {job.package_name} catalog",
+                    signing_time=signing_time,
+                )
+                verify_out = verify_signed_catalog(
+                    pkg_dir,
+                    job,
+                    plan.cert_spec,
+                    osslsigncode_bin,
+                    verifier_path,
+                )
+                return job.package_name, job.catalog_name, verify_out
+
+            with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                futs = [pool.submit(_sign_and_verify_cat, job) for job in all_jobs]
+                for fut in as_completed(futs):
+                    pkg_name, cat_name, vout = fut.result()
+                    verify_logs[(pkg_name, cat_name)] = vout
 
         # Final security invariant check before emitting manifest and publishing.
         assert_no_private_keys(staged_out)
@@ -1749,10 +1875,17 @@ def run_pipeline(args: argparse.Namespace) -> dict[str, Any]:
             entry = _plan_to_dict(plan)
             entry["verified"] = True
             entry["files"] = pkg_files
-            entry["verification"] = {
-                job.catalog_name: verify_logs[(plan.name, job.catalog_name)]
-                for job in plan.catalog_jobs
-            }
+            if plan.catalog_jobs:
+                entry["verification"] = {
+                    job.catalog_name: verify_logs[(plan.name, job.catalog_name)]
+                    for job in plan.catalog_jobs
+                }
+            else:
+                entry["verification"] = {
+                    m.canonical_rel: "authenticode-embedded-verified"
+                    for m in sorted(plan.members.values(), key=lambda x: x.canonical_rel.lower())
+                    if m.is_pe
+                }
             manifest_packages.append(entry)
 
         manifest: dict[str, Any] = {
@@ -1877,7 +2010,7 @@ def main(argv: list[str] | None = None) -> int:
             f"in {result['wall_seconds']:.2f}s -> {result['output_dir']}"
         )
         for pkg in result["packages"]:
-            cats = ", ".join(c["catalog"] for c in pkg["catalogs"])
+            cats = ", ".join(c["catalog"] for c in pkg["catalogs"]) or "(PE-only, no catalog)"
             print(f"  PASS  {pkg['name']:<26s} [{pkg['cert_role']:<13s}] {cats}")
     return 0
 

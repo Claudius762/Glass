@@ -41,6 +41,7 @@
 #include "../../../common/pnp/AppleDeviceHandle.h"
 #include "../../../common/smc/AppleSmcClient.h"
 #include "agxw_agx3_boot.h"
+#include "agxw_boot_common.h"
 #include "agxw_agx3_job.h"
 #include "agxw_agx3_refusal.h"
 #include "agxw_agx3_translate.h"
@@ -2141,8 +2142,9 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
     }
     if (gotGpu || gotDie)
     {
-        BOOLEAN activeFans = (InterlockedCompareExchange(&St->SmcMaxFanRpm, 0, 0) > 0) ||
-                             (St->Boot != NULL && St->Boot->config.is_g15c == 1u);
+        BOOLEAN activeFans = agxw_boot_has_active_fans(
+            (int32_t)InterlockedCompareExchange(&St->SmcMaxFanRpm, 0, 0),
+            (int32_t)InterlockedCompareExchange(&St->SmcFanRpm, 0, 0)) != 0u;
         LONG tWarm = activeFans ? 960 : 860;
         LONG tHot  = activeFans ? 990 : 925;
         LONG tCrit = activeFans ? 1030 : 965;
@@ -2226,49 +2228,27 @@ static VOID AgxwG17rPollSmcThermal(AGXW_G17R_STATE *St)
         if (St->Boot != NULL)
         {
             const struct agxw_boot_backend_ops *be = agxw_boot_ops(St->Boot);
-            const BOOLEAN isM5 = (be != NULL && be->is_m5_regionc_dvfs != 0u);
+            struct agxw_thermal_policy_input tpIn;
+            struct agxw_thermal_policy_output tpOut;
             ULONG pCap = 0u;
             ULONG pwrCap = 0u;
             ULONG regVal = 0u;
 
-            if (isM5)
-            {
-                static const ULONG kM5PstateCap[4] = { 0u, 1100u, 1000u, 900u };
-                static const ULONG kM5PowerCapMw[4] = { 0u, 11500u, 9500u, 7800u };
-                pCap = activeFans ? 0u : kM5PstateCap[lvl];
-                pwrCap = activeFans ? 0u : kM5PowerCapMw[lvl];
-            }
-            else if (lvl > 0)
-            {
-                /* Proportional curves for G14 v27.2 / G15 / G16G / G16X / G18G:
-                 * fanless scales at Warm/Hot/Critical; fanned engages thermal
-                 * ceiling only at Hot/Critical as a safety net when fans saturate. */
-                static const ULONG kFanlessPstatePct[4] = { 100u, 85u, 75u, 60u };
-                static const ULONG kFannedPstatePct[4]  = { 100u, 100u, 85u, 70u };
-                static const ULONG kFanlessPowerPct[4]  = { 100u, 80u, 68u, 55u };
-                static const ULONG kFannedPowerPct[4]   = { 100u, 100u, 80u, 65u };
-                ULONG psPct = activeFans ? kFannedPstatePct[lvl] : kFanlessPstatePct[lvl];
-                ULONG pwPct = activeFans ? kFannedPowerPct[lvl] : kFanlessPowerPct[lvl];
-                ULONG basePs = St->Boot->default_pstate_cap_a;
-                ULONG basePwr = St->Boot->default_max_power_mw;
+            RtlZeroMemory(&tpIn, sizeof(tpIn));
+            tpIn.thermal_level = (lvl > 0) ? (uint32_t)lvl : 0u;
+            tpIn.active_fans = activeFans ? 1u : 0u;
+            tpIn.is_m5_regionc_dvfs = (be != NULL && be->is_m5_regionc_dvfs != 0u) ? 1u : 0u;
+            tpIn.g17p_regs = St->Boot->config.g17p_regs;
+            tpIn.board_j704 = St->Boot->config.board_j704;
+            tpIn.m5_graph = St->Boot->config.m5_graph;
+            tpIn.default_pstate_cap_a = St->Boot->default_pstate_cap_a;
+            tpIn.default_max_power_mw = St->Boot->default_max_power_mw;
+            tpIn.fallback_pstate_cap_a =
+                (be != NULL) ? be->default_pstate_cap_fallback : 1200u;
 
-                if (basePs == 0u)
-                    basePs = (be != NULL) ? be->default_pstate_cap_fallback : 1200u;
-                if (psPct < 100u)
-                {
-                    pCap = (((basePs * psPct) / 100u + 50u) / 100u) * 100u;
-                    if (pCap < 200u)
-                        pCap = 200u;
-                    if (pCap > basePs)
-                        pCap = basePs;
-                }
-                if (basePwr != 0u && pwPct < 100u)
-                {
-                    pwrCap = (basePwr * pwPct) / 100u;
-                    if (pwrCap < 4000u)
-                        pwrCap = 4000u;
-                }
-            }
+            agxw_boot_compute_thermal_caps(&tpIn, &tpOut);
+            pCap = tpOut.pstate_cap_x100;
+            pwrCap = tpOut.power_cap_mw;
             if (St->Adapter != NULL && St->Adapter->PhysicalDeviceObject != NULL)
             {
                 if (AgxwReadDriverKeyDword(St->Adapter->PhysicalDeviceObject,
@@ -12744,34 +12724,16 @@ VOID AgxwG17RenderService(PAGXW_ADAPTER Adapter)
             LONG thermLvl = InterlockedCompareExchange(&st->ThermalLevel, 0, 0);
             LONG dieDc = InterlockedCompareExchange(&st->DieTempDeciC, 0, 0);
             LONG actPs = InterlockedCompareExchange(&st->LastActualPstate, 0, 0);
+            LONG thermPcap = InterlockedCompareExchange(&st->ThermalPstateCap, 0, 0);
             const struct agxw_boot_backend_ops *coolBe = agxw_boot_ops(st->Boot);
-            BOOLEAN m5DvfsHolding =
-                (thermLvl >= 1 &&
-                 coolBe != NULL && coolBe->is_m5_regionc_dvfs != 0u &&
-                 actPs > 0 && actPs <= 11);
-            LONGLONG cool100ns = 0;
-
-            if (m5DvfsHolding)
-            {
-                /* True M5 RegionC DVFS is actively holding P-state <= P10:
-                 * keep 0 ms duty-cycle pauses during Warm/Hot/Critical and
-                 * retain EX_TIMER strictly as an emergency thermal rail below
-                 * Windows's 105 C ACPI _CRT. */
-                if (dieDc >= 1035)
-                    cool100ns = -120000ll; /* 12.0 ms emergency rail */
-                else if (dieDc >= 1025)
-                    cool100ns = -40000ll;  /*  4.0 ms pre-emergency rail */
-            }
-            else if (dieDc >= 1035)
-                cool100ns = -140000ll;     /* 14.0 ms emergency rail below 105 C _CRT */
-            else if (thermLvl >= 3 && dieDc >= 1015)
-                cool100ns = -100000ll;     /* 10.0 ms high-critical rail (~8.5 W) */
-            else if (thermLvl >= 3)
-                cool100ns = -65000ll;      /*  6.5 ms critical rail (~9.5-10 W) */
-            else if (thermLvl == 2 &&
-                     InterlockedCompareExchange(&st->SmcMaxFanRpm, 0, 0) == 0 &&
-                     (st->Boot == NULL || st->Boot->config.is_g15c == 0u))
-                cool100ns = -25000ll;      /*  2.5 ms smooth fanless Hot pre-pace */
+            uint32_t activeFans = agxw_boot_has_active_fans(
+                (int32_t)InterlockedCompareExchange(&st->SmcMaxFanRpm, 0, 0),
+                (int32_t)InterlockedCompareExchange(&st->SmcFanRpm, 0, 0));
+            LONGLONG cool100ns = (LONGLONG)agxw_boot_thermal_cool_delay_100ns(
+                (int32_t)thermLvl, (int32_t)dieDc, (int32_t)actPs,
+                (thermPcap > 0) ? (uint32_t)thermPcap : 0u,
+                (coolBe != NULL && coolBe->is_m5_regionc_dvfs != 0u) ? 1u : 0u,
+                activeFans);
 
             if (cool100ns < 0)
             {

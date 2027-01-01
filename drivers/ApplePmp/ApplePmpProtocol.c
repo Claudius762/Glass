@@ -58,9 +58,10 @@ static const struct apple_pmp_soc_profile g_soc_profiles[] = {
     { 0x8122u, "t8122", false, 36u, false, false, false, false, true,  false, false, true,  false, false, true,  2u, 4u, 0u, false, APPLE_PMP_AGX_GENERIC_PTD },
     /* M3 Pro (T6030) */
     { 0x6030u, "t6030", false, 42u, false, false, true,  true,  false, false, false, true,  false, false, true,  2u, 4u, 2u, true,  APPLE_PMP_AGX_T6030_RTKIT_AND_PTD },
-    /* M3 Max (T6031 / T6034) */
+    /* M3 Max / Ultra (T6031 / T6034 / T6032) */
     { 0x6031u, "t6031", false, 42u, false, false, true,  true,  false, false, false, true,  true,  true,  true,  2u, 4u, 3u, false, APPLE_PMP_AGX_T6031_PTD_EDGE },
     { 0x6034u, "t6034", false, 42u, false, false, true,  true,  false, false, false, true,  true,  true,  true,  2u, 4u, 3u, false, APPLE_PMP_AGX_T6031_PTD_EDGE },
+    { 0x6032u, "t6032", false, 42u, false, false, true,  true,  false, false, false, true,  true,  true,  true,  2u, 4u, 3u, false, APPLE_PMP_AGX_T6031_PTD_EDGE },
     /* M4 (T8132): dma_bits=36 matches Linux HW_CFG_T8132 (dma_mask: None) and
      * t8132.dtsi where pmp_dart omits apple,dma-range; apple_pmp_dart_init()
      * still auto-upgrades to 4-level if live ADT vm-base >= 64 GiB or iBoot
@@ -73,8 +74,9 @@ static const struct apple_pmp_soc_profile g_soc_profiles[] = {
     { 0x8140u, "t8140", false, 42u, false, false, false, false, true,  false, false, false, false, false, false, 0u, 0u, 2u, false, APPLE_PMP_AGX_GENERIC_PTD },
     /* M5 (T8142) */
     { 0x8142u, "t8142", false, 42u, false, true,  false, false, true,  false, true,  false, false, false, false, 0u, 0u, 2u, true,  APPLE_PMP_AGX_GENERIC_PTD },
-    /* M5 Pro / Max (T6050) */
+    /* M5 Pro / Max (T6050 / T6051) */
     { 0x6050u, "t6050", false, 42u, false, false, false, false, true,  false, true,  false, false, false, false, 0u, 0u, 3u, false, APPLE_PMP_AGX_GENERIC_PTD },
+    { 0x6051u, "t6051", false, 42u, false, false, false, false, true,  false, true,  false, false, false, false, 0u, 0u, 3u, false, APPLE_PMP_AGX_GENERIC_PTD },
     /* M6 (T8152) */
     { 0x8152u, "t8152", false, 42u, true,  true,  false, false, true,  false, true,  false, false, false, false, 0u, 0u, 2u, true,  APPLE_PMP_AGX_GENERIC_PTD },
 };

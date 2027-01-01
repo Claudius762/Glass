@@ -102,23 +102,6 @@ AppleBcmWifiIsSyntheticTransport(WDFDEVICE Device)
     return NT_SUCCESS(status) && value == 1;
 }
 
-static BOOLEAN
-AppleBcmWifiIsDartBypass(WDFDEVICE Device)
-{
-    DECLARE_CONST_UNICODE_STRING(valueName, L"DartBypass");
-    WDFKEY key;
-    ULONG value = 0;
-    NTSTATUS status;
-
-    status = WdfDeviceOpenRegistryKey(Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ,
-                                      WDF_NO_OBJECT_ATTRIBUTES, &key);
-    if (!NT_SUCCESS(status))
-        return FALSE;
-    status = WdfRegistryQueryULong(key, &valueName, &value);
-    WdfRegistryClose(key);
-    return NT_SUCCESS(status) && value != 0;
-}
-
 /*
  * Read the exact-machine Wi-Fi address captured from Apple's ADT. Apple board
  * NVRAM does not contain macaddr=, so cur_etheraddr is merely a fresh random
@@ -1563,14 +1546,6 @@ AppleBcmWifiAcquireDartClient(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context)
     if (!NT_SUCCESS(status))
         return status;
 
-    if (AppleBcmWifiIsDartBypass(Context->Device) &&
-        (Context->ChipCommonId & 0xffffu) == APPLE_BCM_WIFI_CHIP_ID_4387) {
-        AppleBcmDartClientSetBypassTarget(
-            &Context->DartClient, APPLE_BCM_DART_T6000_APCIE0_PA,
-            APPLE_T6000_DART_WIFI_SID,
-            (uint32_t)APPLE_BCM_DART_BYPASS_PTE_T6000);
-    }
-
     status = AppleBcmDartClientAcquire(&Context->DartClient,
                                        NTASI_DART_CLIENT_WIFI_RID,
                                        NTASI_DART_CLIENT_SID,
@@ -2554,18 +2529,9 @@ AppleBcmWifiEvtPrepareHardwareSynthetic(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
     Context->Bar2Length = bar2Descriptor->u.Memory.Length;
     Context->Bar0Physical = bar0Descriptor->u.Memory.Start;
     Context->Bar2Physical = bar2Descriptor->u.Memory.Start;
-    /*
-     * On T8103/T6000 (DartBypass=1), apcie hardware-rejects Device-nGnRnE writes
-     * to PCIe BAR space and requires Device-nGnRE posted writes. Mapping
-     * BAR0/BAR2 with PAGE_WRITECOMBINE combines with Aura's Stage-2 Device-nGnRE
-     * attribute without triggering SErrors. Keep PAGE_NOCACHE on platforms
-     * that use AppleDart.sys.
-     */
+    /* Synthetic QEMU transport has no Apple apcie/DART; map BAR0/BAR2 PAGE_NOCACHE. */
     {
-        ULONG barProtect = PAGE_READWRITE |
-                           (AppleBcmWifiIsDartBypass(Context->Device)
-                                ? PAGE_WRITECOMBINE
-                                : PAGE_NOCACHE);
+        ULONG barProtect = PAGE_READWRITE | PAGE_NOCACHE;
 
         Context->Bar0 = MmMapIoSpaceEx(bar0Descriptor->u.Memory.Start,
                                        Context->Bar0Length, barProtect);
@@ -2706,17 +2672,38 @@ AppleBcmWifiEvtPrepareHardwarePhysical(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
     Context->Bar0Physical = bar0Descriptor->u.Memory.Start;
     Context->Bar2Physical = bar2Descriptor->u.Memory.Start;
     /*
-     * On T8103/T6000 (DartBypass=1), apcie hardware-rejects Device-nGnRnE writes
-     * to PCIe BAR space and requires Device-nGnRE posted writes. Mapping
-     * BAR0/BAR2 with PAGE_WRITECOMBINE combines with Aura's Stage-2 Device-nGnRE
-     * attribute without triggering SErrors. Keep PAGE_NOCACHE on platforms
-     * that use AppleDart.sys.
+     * Resolve direct-bypass vs AppleDart.sys policy from live ADT
+     * /arm-io/dart-apcie0 before mapping BAR0/BAR2. On dart,t8020/dart,t6000,
+     * apcie hardware-rejects Device-nGnRnE writes (PAGE_NOCACHE) with SError,
+     * so BARs must use PAGE_WRITECOMBINE (combined with Aura Stage-2
+     * Device-nGnRE). On dart,t8110+ (including M2 T8112 BCM4378/4387),
+     * AppleDart.sys owns the DART and BARs stay PAGE_NOCACHE. Fails closed if
+     * DartBypass=1 is forced on an incompatible DART.
      */
     {
-        ULONG barProtect = PAGE_READWRITE |
-                           (AppleBcmWifiIsDartBypass(Context->Device)
-                                ? PAGE_WRITECOMBINE
-                                : PAGE_NOCACHE);
+        APPLE_BCM_DART_POLICY dartPolicy;
+        ULONG barProtect;
+
+        status = AppleBcmDartClientResolvePolicy(
+            Context->Device, NTASI_DART_CLIENT_WIFI_RID, "AppleBcmWifi",
+            &dartPolicy);
+        if (!NT_SUCCESS(status)) {
+            WIFI_LOG(DPFLTR_ERROR_LEVEL,
+                     "DART policy resolution failed closed (0x%08lx, "
+                     "status=%d, compat=%s, override=%s)\n",
+                     status, (int)dartPolicy.Status,
+                     AppleBcmDartCompatName(dartPolicy.DartInfo.Compat),
+                     AppleBcmDartOverrideName(dartPolicy.Override));
+            Context->Bar0Length = 0;
+            Context->Bar2Length = 0;
+            AppleBcmWifiSetStage(Context, APPLE_BCM_WIFI_STAGE_BAR_MAPPED,
+                                 status);
+            return status;
+        }
+        barProtect = PAGE_READWRITE |
+                     (dartPolicy.UseWriteCombineBars
+                          ? PAGE_WRITECOMBINE
+                          : PAGE_NOCACHE);
 
         Context->Bar0 = MmMapIoSpaceEx(bar0Descriptor->u.Memory.Start,
                                        Context->Bar0Length, barProtect);
@@ -2791,13 +2778,13 @@ AppleBcmWifiEvtPrepareHardwarePhysical(PAPPLE_BCM_WIFI_DEVICE_CONTEXT Context,
     Context->DartClientActive = NT_SUCCESS(status);
     if (!NT_SUCCESS(status)) {
         WIFI_LOG(DPFLTR_ERROR_LEVEL,
-                "no DART provider (0x%08lx). Every device-visible buffer this "
-                "driver needs must be mapped by AppleDart.sys into the "
-                "SID-1 domain; without that the endpoint would fault on its "
-                "first DMA. Stopping before any device-visible address is "
-                "programmed\n",
+                "DART setup failed (0x%08lx). Every device-visible buffer this "
+                "driver needs must be backed by either AppleDart.sys or a "
+                "verified dart,t8020/dart,t6000 direct mapping; stopping "
+                "before any device-visible address is programmed\n",
                 status);
-        status = STATUS_DEVICE_NOT_READY;
+        if (status != STATUS_DEVICE_CONFIGURATION_ERROR)
+            status = STATUS_DEVICE_NOT_READY;
         goto fail_release_bus;
     }
 

@@ -1006,6 +1006,41 @@ static void test_shared_memory(const struct config *cfg)
     finish(&changed, &old_driver, &new_driver);
 }
 
+static void test_t6032_and_t6051_profiles(void)
+{
+    const struct apple_pmp_soc_profile *p6031 = apple_pmp_lookup_profile(0x6031u);
+    const struct apple_pmp_soc_profile *p6032 = apple_pmp_lookup_profile(0x6032u);
+    const struct apple_pmp_soc_profile *p6050 = apple_pmp_lookup_profile(0x6050u);
+    const struct apple_pmp_soc_profile *p6051 = apple_pmp_lookup_profile(0x6051u);
+
+    CHECK(p6032->chip_id == 0x6032u);
+    CHECK(strcmp(p6032->name, "t6032") == 0);
+    CHECK(p6032->dma_bits == p6031->dma_bits);
+    CHECK(p6032->ep7_coreanalytics == p6031->ep7_coreanalytics);
+    CHECK(p6032->self_ack_start == p6031->self_ack_start);
+    CHECK(p6032->confirm_ioreg_len == p6031->confirm_ioreg_len);
+    CHECK(p6032->register_ack_index == p6031->register_ack_index);
+    CHECK(p6032->running_any == p6031->running_any);
+    CHECK(p6032->floor_enable == p6031->floor_enable);
+    CHECK(p6032->floor_all_clients == p6031->floor_all_clients);
+    CHECK(p6032->floor_ordered_slots == p6031->floor_ordered_slots);
+    CHECK(p6032->floor_confirm == p6031->floor_confirm);
+    CHECK(p6032->floor_class21 == p6031->floor_class21);
+    CHECK(p6032->floor_class25 == p6031->floor_class25);
+    CHECK(p6032->fast_die_lanes == p6031->fast_die_lanes);
+    CHECK(p6032->fast_die_wide == p6031->fast_die_wide);
+    CHECK(p6032->agx_mode == APPLE_PMP_AGX_T6031_PTD_EDGE);
+
+    CHECK(p6051->chip_id == 0x6051u);
+    CHECK(strcmp(p6051->name, "t6051") == 0);
+    CHECK(p6051->dma_bits == p6050->dma_bits);
+    CHECK(p6051->ep7_coreanalytics == p6050->ep7_coreanalytics);
+    CHECK(p6051->running_any == p6050->running_any);
+    CHECK(p6051->fast_die_lanes == p6050->fast_die_lanes);
+    CHECK(p6051->fast_die_wide == p6050->fast_die_wide);
+    CHECK(p6051->agx_mode == p6050->agx_mode);
+}
+
 int main(void)
 {
     size_t i;
@@ -1027,6 +1062,8 @@ int main(void)
     test_plan();
     g_case = "full window";
     test_full_window();
+    g_case = "t6032/t6051 profiles";
+    test_t6032_and_t6051_profiles();
     printf("apple-pmp: takeover tests passed (record %zu bytes)\n", sizeof(record));
     return 0;
 }

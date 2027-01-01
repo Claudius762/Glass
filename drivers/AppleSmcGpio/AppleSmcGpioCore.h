@@ -91,15 +91,15 @@ int ntasi_smcgpio_key_for_pin(uint32_t pin, uint32_t *key);
  * The multitouch reset mask for SET_MTP_RESET, from the board's own data:
  * the SMCG device's _DSD property "ntasp,smc-gpio-pin-afe-reset" (Mu
  * publishes it per board: 25 on J414s, 28 on J815, 8 on J613).  OK only for an
- * allow-listed pin below 32 (the mask is a u32); anything else is
- * ERR_REFUSED and leaves *mask 0, so a wrong or absent property never names
- * a pin.
+ * allow-listed pin in the 64-pin namespace; anything else is ERR_REFUSED and
+ * leaves *mask 0, so a wrong or absent property never names a pin.
  */
-int ntasi_smcgpio_mtp_reset_mask(uint32_t pin, uint32_t *mask);
+int ntasi_smcgpio_mtp_reset_mask(uint32_t pin, uint64_t *mask);
 
 /* Dynamic variant for boards whose ACPI _DSD "ntasp,smc-gpio-pin-afe-reset"
- * names a valid SMC GPIO pin below 32 outside the static default mask. */
-int ntasi_smcgpio_mtp_reset_mask_any(uint32_t pin, uint32_t *mask);
+ * names any valid SMC GPIO pin (0..NTASI_SMCGPIO_TOTAL_PINS-1) outside the
+ * static default mask. */
+int ntasi_smcgpio_mtp_reset_mask_any(uint32_t pin, uint64_t *mask);
 
 /*
  * The key family of a board's SMC GPIO pins: apple,smc-gpio ("gP%02x", the

@@ -36,8 +36,37 @@ int main(void)
     ctx.policy.write_ranges[0].first_lba ^= 1u;
     assert(ntasi_apple_nvme_dump_context_valid(&ctx));
 
+    /* Extended seal persists profile/hw_layout_id/chip_id even without hiber opt-in,
+     * while still refusing HIBER/RESUME when hiber_opt_in is false. */
+    struct ntasi_apple_nvme_dump_context crash_ctx;
+    ntasi_apple_nvme_dump_context_seal_ex(
+        &crash_ctx, &live_pol, false, 2u /* ModernSart2 */,
+        NTASI_APPLE_NVME_DUMP_HW_T603X, 0x8103u);
+    assert(ntasi_apple_nvme_dump_context_valid(&crash_ctx));
+    assert(crash_ctx.profile == 2u);
+    assert(crash_ctx.hw_layout_id == NTASI_APPLE_NVME_DUMP_HW_T603X);
+    assert(crash_ctx.chip_id == 0x8103u);
+    crash_ctx.profile ^= 1u;
+    assert(!ntasi_apple_nvme_dump_context_valid(&crash_ctx));
+    crash_ctx.profile ^= 1u;
+    assert(ntasi_apple_nvme_dump_context_valid(&crash_ctx));
+
+    /* Out-of-range profile or hw_layout_id is rejected even if checksum were valid */
+    struct ntasi_apple_nvme_dump_context bad_ctx;
+    ntasi_apple_nvme_dump_context_seal_ex(
+        &bad_ctx, &live_pol, false, NTASI_APPLE_NVME_DUMP_PROFILE_MAX + 1u,
+        NTASI_APPLE_NVME_DUMP_HW_T603X, 0x8103u);
+    assert(!ntasi_apple_nvme_dump_context_valid(&bad_ctx));
+    ntasi_apple_nvme_dump_context_seal_ex(
+        &bad_ctx, &live_pol, false, 2u,
+        NTASI_APPLE_NVME_DUMP_HW_MAX + 1u, 0x8103u);
+    assert(!ntasi_apple_nvme_dump_context_valid(&bad_ctx));
+
     /* HIBER mode refuses without opt-in and refuses without write fence */
     memset(&arg_pol, 0, sizeof(arg_pol));
+    assert(ntasi_apple_nvme_dump_policy_select(
+               NTASI_APPLE_NVME_DUMP_MODE_HIBER, &arg_pol, false, &crash_ctx,
+               &out_pol, &src, &opt_in) == NTASI_APPLE_NVME_DUMP_POLICY_ERR_NOT_OPTED_IN);
     assert(ntasi_apple_nvme_dump_policy_select(
                NTASI_APPLE_NVME_DUMP_MODE_HIBER, &arg_pol, false, NULL,
                &out_pol, &src, &opt_in) == NTASI_APPLE_NVME_DUMP_POLICY_ERR_NOT_OPTED_IN);

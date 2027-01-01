@@ -51,6 +51,8 @@ const GUID NTASI_ISP_PROPSETID_Telemetry = {
     {0x9C, 0x2E, 0x4B, 0x1F, 0x1C, 0x9A, 0x5D, 0x80}
 };
 
+const GUID NTASI_ISP_PROPSETID_DeskView = NTASI_ISP_DESKVIEW_PROPSET_GUID_INIT;
+
 #ifndef MAKEFOURCC
 #define MAKEFOURCC(a, b, c, d)                                                     \
     ((DWORD)(BYTE)(a) | ((DWORD)(BYTE)(b) << 8) | ((DWORD)(BYTE)(c) << 16) |       \
@@ -763,6 +765,56 @@ static BOOLEAN AppleIspIsr(_In_ PKINTERRUPT Interrupt, _In_opt_ PVOID Context)
 
 /* -------------------------------------------------------------- resources */
 
+static uint32_t AppleIspDetectLiveAdtChipId(VOID)
+{
+#if defined(_M_ARM64) || defined(__aarch64__)
+    return AppleAdtWinDetectChipId();
+#else
+    return 0u;
+#endif
+}
+
+static NTSTATUS AppleIspVerifyLegacyT6020(_In_opt_ PCM_RESOURCE_LIST Translated)
+{
+    uint32_t chipId = AppleIspDetectLiveAdtChipId();
+    uint64_t memBases[NTASI_ISP_T6020_RES_REQUIRED];
+    uint64_t memLens[NTASI_ISP_T6020_RES_REQUIRED];
+    ULONG memCount = 0u;
+
+    if (chipId != 0u && chipId != NTASI_ISP_T6020_CHIP_ID) {
+        NTASI_ISP_ERR("unsupported SoC chip-id 0x%04lx for legacy T6020 ISP path; failing closed",
+                      (ULONG)chipId);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    if (Translated != NULL && Translated->Count > 0u) {
+        PCM_PARTIAL_RESOURCE_LIST partial = &Translated->List[0].PartialResourceList;
+        for (ULONG i = 0u; i < partial->Count; i++) {
+            PCM_PARTIAL_RESOURCE_DESCRIPTOR desc = &partial->PartialDescriptors[i];
+            if (desc->Type == CmResourceTypeMemory ||
+                desc->Type == CmResourceTypeMemoryLarge) {
+                ULONGLONG start64 = 0ULL;
+                ULONGLONG len64 = RtlCmDecodeMemIoResource(desc, &start64);
+                if (memCount < NTASI_ISP_T6020_RES_REQUIRED) {
+                    memBases[memCount] = start64;
+                    memLens[memCount] = len64;
+                }
+                memCount++;
+            }
+        }
+    }
+
+    if (!ntasi_isp_t6020_legacy_allowed(chipId, memBases, memLens, memCount)) {
+        NTASI_ISP_ERR("legacy T6020 ISP gate refused start (chip-id=0x%04lx, memCount=%lu)",
+                      (ULONG)chipId, memCount);
+        return STATUS_NOT_SUPPORTED;
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static VOID AppleIspUnmapResources(_Inout_ PNTASI_ISP_DEVICE Device);
+
 static NTSTATUS AppleIspMapResources(_Inout_ PNTASI_ISP_DEVICE Device,
                                      _In_ PCM_RESOURCE_LIST Translated)
 {
@@ -780,17 +832,29 @@ static NTSTATUS AppleIspMapResources(_Inout_ PNTASI_ISP_DEVICE Device,
 
         switch (desc->Type) {
         case CmResourceTypeMemory:
-        case CmResourceTypeMemoryLarge:
+        case CmResourceTypeMemoryLarge: {
+            ULONGLONG start64 = 0ULL;
+            ULONGLONG len64 = RtlCmDecodeMemIoResource(desc, &start64);
+            PHYSICAL_ADDRESS start;
+
             if (memoryIndex >= NTASI_ISP_RES_MAX)
                 break;
+            if (len64 == 0ULL || len64 > (ULONGLONG)(SIZE_T)-1) {
+                AppleIspUnmapResources(Device);
+                return STATUS_DEVICE_CONFIGURATION_ERROR;
+            }
+            start.QuadPart = (LONGLONG)start64;
             Device->Mapped[memoryIndex] =
-                MmMapIoSpaceEx(desc->u.Memory.Start, desc->u.Memory.Length,
+                MmMapIoSpaceEx(start, (SIZE_T)len64,
                                PAGE_READWRITE | PAGE_NOCACHE);
-            if (Device->Mapped[memoryIndex] == NULL)
+            if (Device->Mapped[memoryIndex] == NULL) {
+                AppleIspUnmapResources(Device);
                 return STATUS_INSUFFICIENT_RESOURCES;
-            Device->MappedLength[memoryIndex] = desc->u.Memory.Length;
+            }
+            Device->MappedLength[memoryIndex] = (SIZE_T)len64;
             memoryIndex++;
             break;
+        }
 
         case CmResourceTypeInterrupt:
             /*
@@ -1004,9 +1068,9 @@ static NTSTATUS AppleIspDeviceStart(_In_ PKSDEVICE Device, _In_ PIRP Irp,
         if (device->Backend != NULL) {
             status = device->Backend->MapResources(device, Translated);
         } else {
-            if (Translated == NULL)
-                return STATUS_DEVICE_CONFIGURATION_ERROR;
-            status = AppleIspMapResources(device, Translated);
+            status = AppleIspVerifyLegacyT6020(Translated);
+            if (NT_SUCCESS(status))
+                status = AppleIspMapResources(device, Translated);
         }
     }
     if (!NT_SUCCESS(status)) {
@@ -1305,6 +1369,65 @@ static NTSTATUS AppleIspGetFwLog(_In_ PIRP Irp, _In_ PKSPROPERTY Property,
     return STATUS_SUCCESS;
 }
 
+static VOID AppleIspFillDeskViewCaps(_In_ const NTASI_ISP_DEVICE *Device,
+                                     _Out_ PNTASI_ISP_DESKVIEW_CAPS Out)
+{
+    RtlZeroMemory(Out, sizeof(*Out));
+    Out->Version = NTASI_ISP_DESKVIEW_CAPS_VERSION;
+    Out->Size = sizeof(*Out);
+
+    if (Device->Backend != NULL && Device->Backend->HasDeskView) {
+        const NTASI_ISP_DESKVIEW_DESC *dv = &Device->Backend->DeskView;
+
+        Out->Flags |= NTASI_ISP_DESKVIEW_FLAG_SUPPORTED;
+        if (dv->HasHwTileGdc)
+            Out->Flags |= NTASI_ISP_DESKVIEW_FLAG_HW_TILE_GDC;
+        if (dv->SensorW > 0u && dv->SensorH > 0u &&
+            dv->FocalMilliPx > 0u && dv->RadiusLimitMilliPx > 0u &&
+            dv->ZFarMicro > dv->ZNearMicro) {
+            Out->Flags |= NTASI_ISP_DESKVIEW_FLAG_HAS_INTRINSICS;
+            Out->SensorW = dv->SensorW;
+            Out->SensorH = dv->SensorH;
+            Out->FocalMilliPx = dv->FocalMilliPx;
+            Out->RadialK1Micro = dv->RadialK1Micro;
+            Out->RadiusLimitMilliPx = dv->RadiusLimitMilliPx;
+            Out->TiltUpMilliDeg = dv->TiltUpMilliDeg;
+            Out->ZNearMicro = dv->ZNearMicro;
+            Out->ZFarMicro = dv->ZFarMicro;
+        }
+    }
+}
+
+static NTSTATUS AppleIspGetDeskViewCaps(_In_ PIRP Irp, _In_ PKSPROPERTY Property,
+                                        _Out_ PVOID Data)
+{
+    PKSFILTER filter = KsGetFilterFromIrp(Irp);
+    PKSDEVICE ksDevice;
+    PNTASI_ISP_DEVICE device;
+    ULONG outLen;
+    NTASI_ISP_DESKVIEW_CAPS caps;
+
+    UNREFERENCED_PARAMETER(Property);
+
+    if (filter == NULL || Data == NULL)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    ksDevice = KsFilterGetDevice(filter);
+    if (ksDevice == NULL || ksDevice->Context == NULL)
+        return STATUS_INVALID_DEVICE_REQUEST;
+
+    outLen = IoGetCurrentIrpStackLocation(Irp)->Parameters.DeviceIoControl.OutputBufferLength;
+    if (outLen < sizeof(caps))
+        return STATUS_BUFFER_TOO_SMALL;
+
+    device = (PNTASI_ISP_DEVICE)ksDevice->Context;
+    AppleIspFillDeskViewCaps(device, &caps);
+    RtlCopyMemory(Data, &caps, sizeof(caps));
+
+    Irp->IoStatus.Information = sizeof(caps);
+    return STATUS_SUCCESS;
+}
+
 static const KSPROPERTY_ITEM g_TelemetryProperties[] = {
     DEFINE_KSPROPERTY_ITEM(NTASI_ISP_PROPERTY_TELEMETRY, AppleIspGetTelemetry,
                            sizeof(KSPROPERTY), sizeof(NTASI_ISP_TELEMETRY), NULL,
@@ -1314,10 +1437,19 @@ static const KSPROPERTY_ITEM g_TelemetryProperties[] = {
                            NULL, 0, NULL, NULL, 0),
 };
 
+static const KSPROPERTY_ITEM g_DeskViewProperties[] = {
+    DEFINE_KSPROPERTY_ITEM(NTASI_ISP_PROPERTY_DESKVIEW_CAPS, AppleIspGetDeskViewCaps,
+                           sizeof(KSPROPERTY), sizeof(NTASI_ISP_DESKVIEW_CAPS), NULL,
+                           NULL, 0, NULL, NULL, 0),
+};
+
 static const KSPROPERTY_SET g_FilterPropertySets[] = {
     DEFINE_KSPROPERTY_SET(&NTASI_ISP_PROPSETID_Telemetry,
                           RTL_NUMBER_OF(g_TelemetryProperties),
                           g_TelemetryProperties, 0, NULL),
+    DEFINE_KSPROPERTY_SET(&NTASI_ISP_PROPSETID_DeskView,
+                          RTL_NUMBER_OF(g_DeskViewProperties),
+                          g_DeskViewProperties, 0, NULL),
 };
 
 DEFINE_KSAUTOMATION_TABLE(g_FilterAutomation) {

@@ -511,7 +511,8 @@ static NTSTATUS AopDartInitStream(
         St->L0Owned = FALSE;
         St->L0Phys = ((uint64_t)(ttbr & ~1u) >> 2) << 14;
         pa.QuadPart = (LONGLONG)St->L0Phys;
-        St->L0Va = (volatile uint64_t *)MmMapIoSpace(pa, AOP_PAGE_SIZE, MmNonCached);
+        St->L0Va = (volatile uint64_t *)MmMapIoSpaceEx(pa, AOP_PAGE_SIZE,
+                                                       PAGE_READWRITE | PAGE_NOCACHE);
         if (!St->L0Va)
             return STATUS_INSUFFICIENT_RESOURCES;
     } else {
@@ -2895,7 +2896,8 @@ static NTSTATUS AopEvtPrepareHardware(
         if (desc->Type != CmResourceTypeMemory)
             continue;
         {
-            PVOID mapped = MmMapIoSpace(desc->u.Memory.Start, desc->u.Memory.Length, MmNonCached);
+            PVOID mapped = MmMapIoSpaceEx(desc->u.Memory.Start, desc->u.Memory.Length,
+                                          PAGE_READWRITE | PAGE_NOCACHE);
             if (!mapped)
                 return STATUS_INSUFFICIENT_RESOURCES;
             if (memIdx == 0u)      { dev->AscBase = (PUCHAR)mapped;   dev->AscLen = desc->u.Memory.Length; }
