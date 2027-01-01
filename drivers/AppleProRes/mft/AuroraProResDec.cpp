@@ -75,11 +75,14 @@ static GUID InputSubtype(DWORD Index)
     return Subtype;
 }
 
-static bool IsProRes(const GUID &Subtype)
+static bool IsProRes(const GUID &Subtype, bool *Is444 = nullptr)
 {
     for (DWORD i = 0; i < kSubtypes; i++) {
-        if (IsEqualGUID(Subtype, InputSubtype(i)))
+        if (IsEqualGUID(Subtype, InputSubtype(i))) {
+            if (Is444 != nullptr)
+                *Is444 = (i % ARRAYSIZE(kCodes)) >= 4u;
             return true;
+        }
     }
     return false;
 }
@@ -231,9 +234,17 @@ public:
             return MF_E_INVALIDSTREAMNUMBER;
         if (!m_In)
             return MF_E_TRANSFORM_TYPE_NOT_SET;
-        if (Index > 1)
+        const UINT32 BaseLayout = m_Is444 ? PRORES_LAYOUT_444 : 0u;
+        if (!FitsSize(m_Width, m_Height, BaseLayout))
             return MF_E_NO_MORE_TYPES;
-        return MakeOutput(Index == 0 ? 2u : 1u, Type);
+        if (FitsSize(m_Width, m_Height, BaseLayout | PRORES_LAYOUT_16_BIT)) {
+            if (Index > 1)
+                return MF_E_NO_MORE_TYPES;
+            return MakeOutput(Index == 0 ? 2u : 1u, Type);
+        }
+        if (Index > 0)
+            return MF_E_NO_MORE_TYPES;
+        return MakeOutput(1u, Type);
     }
 
     STDMETHODIMP SetInputType(DWORD Id, IMFMediaType *Type, DWORD Flags) override
@@ -244,6 +255,7 @@ public:
         UINT32 Width = 0, Height = 0;
         UINT8 *Box = nullptr;
         UINT32 BoxBytes = 0, Fields;
+        bool Is444 = false;
 
         if (Id != 0)
             return MF_E_INVALIDSTREAMNUMBER;
@@ -254,12 +266,14 @@ public:
                 m_In.Reset();
                 m_Out.Reset();
                 m_Waiting.Reset();
+                m_Eos = false;
+                m_Is444 = false;
                 Rest();
             }
             return S_OK;
         }
         if (FAILED(Type->GetGUID(MF_MT_MAJOR_TYPE, &Major)) || FAILED(Type->GetGUID(MF_MT_SUBTYPE, &Subtype)) ||
-            !IsEqualGUID(Major, MFMediaType_Video) || !IsProRes(Subtype))
+            !IsEqualGUID(Major, MFMediaType_Video) || !IsProRes(Subtype, &Is444))
             return MF_E_INVALIDMEDIATYPE;
         if (SUCCEEDED(Type->GetAllocatedBlob(MF_MT_MPEG4_SAMPLE_DESCRIPTION, &Box, &BoxBytes))) {
             ProResMediaParse(Box, BoxBytes, &Media);    /* P2; all zero when it is something else */
@@ -272,10 +286,12 @@ public:
         Fields = MFGetAttributeUINT32(Type, MF_MT_INTERLACE_MODE, MFVideoInterlace_Unknown);
         if (Fields >= MFVideoInterlace_FieldInterleavedUpperFirst && Fields <= MFVideoInterlace_FieldSingleLower)
             return MF_E_INVALIDMEDIATYPE;               /* P4 */
+        const UINT32 BaseLayout = Is444 ? PRORES_LAYOUT_444 : 0u;
         if (Media.Interlaced != 0 || Width < PRORES_MIN_SIDE || Height < PRORES_MIN_SIDE ||
             Width > PRORES_MAX_SIDE || Height > PRORES_MAX_SIDE ||
-            static_cast<uint64_t>(Width) * Height > PRORES_MAX_PIXELS)
-            return MF_E_INVALIDMEDIATYPE;               /* P4 */
+            static_cast<uint64_t>(Width) * Height > PRORES_MAX_PIXELS ||
+            !FitsSize(Width, Height, BaseLayout))
+            return MF_E_INVALIDMEDIATYPE;               /* P4, P17 */
         if (m_Waiting)
             return MF_E_TRANSFORM_CANNOT_CHANGE_MEDIATYPE_WHILE_PROCESSING;
         if ((Flags & MFT_SET_TYPE_TEST_ONLY) != 0)
@@ -284,6 +300,7 @@ public:
         m_Out.Reset();
         m_Width = Width;
         m_Height = Height;
+        m_Is444 = Is444;
         m_Colours = Media.HasColour != 0 ? FromCodes(Media.Primaries, Media.Transfer, Media.Matrix) : Colours{};
         m_Range = Media.FullRange != 0 ? MFNominalRange_0_255 : MFNominalRange_Unknown;
         return S_OK;
@@ -314,6 +331,9 @@ public:
         else if (IsEqualGUID(Subtype, MFVideoFormat_NV12))
             Sample = 1;
         else
+            return MF_E_INVALIDMEDIATYPE;
+        const UINT32 Layout = (m_Is444 ? PRORES_LAYOUT_444 : 0u) | (Sample == 2u ? PRORES_LAYOUT_16_BIT : 0u);
+        if (!FitsSize(m_Width, m_Height, Layout))
             return MF_E_INVALIDMEDIATYPE;
         if (FAILED(MFGetAttributeSize(Type, MF_MT_FRAME_SIZE, &Width, &Height)) || Width != Even(m_Width) ||
             Height != Even(m_Height))
@@ -365,9 +385,19 @@ public:
         case MFT_MESSAGE_COMMAND_FLUSH:                 /* P11 */
             m_Waiting.Reset();
             m_Gap = true;
+            m_Eos = false;
+            return S_OK;
+        case MFT_MESSAGE_NOTIFY_BEGIN_STREAMING:
+        case MFT_MESSAGE_NOTIFY_START_OF_STREAM:
+            m_Eos = false;
             return S_OK;
         case MFT_MESSAGE_NOTIFY_END_OF_STREAM:
+            m_Eos = true;
+            if (!m_Waiting)
+                Rest();
+            return S_OK;
         case MFT_MESSAGE_NOTIFY_END_STREAMING:          /* P16 */
+            m_Eos = false;
             Rest();
             return S_OK;
         case MFT_MESSAGE_SET_D3D_MANAGER:
@@ -391,6 +421,7 @@ public:
             return MF_E_TRANSFORM_TYPE_NOT_SET;
         if (m_Waiting)
             return MF_E_NOTACCEPTING;
+        m_Eos = false;
         m_Waiting.Reset(Sample);
         return S_OK;
     }
@@ -421,6 +452,10 @@ public:
             FAILED(hr = Source->Lock(&Bytes, nullptr, &Length))) {
             m_Gap = true;                               /* never to be read: make room for the next frame */
             m_Waiting.Reset();
+            if (m_Eos) {
+                m_Eos = false;
+                Rest();
+            }
             return hr;
         }
         hr = Show(Bytes, Length, Out->pSample, Target.Get());
@@ -434,6 +469,10 @@ public:
         if (SUCCEEDED(hr) || hr == MF_E_TRANSFORM_NEED_MORE_INPUT || hr == MF_E_INVALID_FORMAT) {
             m_Gap = FAILED(hr);
             m_Waiting.Reset();
+            if (m_Eos) {
+                m_Eos = false;
+                Rest();
+            }
         }
         return hr;
     }
@@ -460,9 +499,17 @@ private:
     UINT32 PictureBytes() const { return static_cast<UINT32>(ProResMediaBytes(m_Stride, m_Height)); }
 
     /* The driver's limit, before any memory is asked for: a frame's header can claim any size. */
+    bool FitsSize(UINT32 Width, UINT32 Height, UINT32 Layout, PRORES_SURFACE *Surface = nullptr) const
+    {
+        PRORES_SURFACE Local{};
+        PRORES_SURFACE *Target = Surface != nullptr ? Surface : &Local;
+
+        return ProResSurface(Width, Height, Layout, Target) == ProResOk && Target->Bytes <= m_MaxBytes;
+    }
+
     bool Fits(const PRORES_PICTURE &Picture, UINT32 Layout, PRORES_SURFACE *Surface) const
     {
-        return ProResSurface(Picture.Width, Picture.Height, Layout, Surface) == ProResOk && Surface->Bytes <= m_MaxBytes;
+        return FitsSize(Picture.Width, Picture.Height, Layout, Surface);
     }
 
     HRESULT Current(Ref<IMFMediaType> &From, DWORD Id, IMFMediaType **Type)
@@ -568,6 +615,7 @@ private:
         if (Picture.Width != m_Width || Picture.Height != m_Height) {
             m_Width = Picture.Width;
             m_Height = Picture.Height;
+            m_Is444 = Picture.Is444 != 0;
             m_Out.Reset();
             return MF_E_TRANSFORM_STREAM_CHANGE;
         }
@@ -622,6 +670,7 @@ private:
             if (FAILED(hr = Flat->Lock2DSize(MF2DBuffer_LockFlags_Write, &First, &Pitch, &Start, &Length)))
                 return hr;
             const UINT32 All = Pitch > 0 ? ProResMediaRows(static_cast<UINT32>(Pitch), Length, Tight, Row, Rows) : 0u;
+            const size_t Expected = static_cast<size_t>(ProResMediaBytes(Row, All));
 
             if (All == 0 || First != Start || !Whole(First) || static_cast<UINT32>(Pitch) % m_Sample != 0) {
                 hr = MF_E_BUFFERTOOSMALL;               /* P7 */
@@ -632,8 +681,8 @@ private:
                 ProResMediaHalve(&Job);
             }
             Flat->Unlock2D();
-            if (SUCCEEDED(hr) && Tight != 0)
-                Buffer->SetCurrentLength(Tight);
+            if (SUCCEEDED(hr) && Expected <= UINT32_MAX)
+                Buffer->SetCurrentLength(static_cast<DWORD>(Expected));
         } else {
             BYTE *First = nullptr;
             DWORD Room = 0;
@@ -656,8 +705,12 @@ private:
             return hr;
         if (SUCCEEDED(m_Waiting->GetSampleTime(&Time)))
             To->SetSampleTime(Time);
+        else
+            To->SetSampleTime(0);
         if (SUCCEEDED(m_Waiting->GetSampleDuration(&Time)))
             To->SetSampleDuration(Time);
+        else
+            To->SetSampleDuration(0);
         To->SetUINT32(MFSampleExtension_CleanPoint, TRUE);
         if (m_Gap)                                      /* frames are missing before this one */
             To->SetUINT32(MFSampleExtension_Discontinuity, TRUE);
@@ -679,6 +732,8 @@ private:
     UINT32 m_Range = 0;
     UINT32 m_MaxBytes = 0;              /* the driver's limit for a frame and for a picture */
     bool m_Gap = false;
+    bool m_Eos = false;
+    bool m_Is444 = false;
     UINT32 m_Width = 0, m_Height = 0;   /* of the picture, before rounding */
     UINT32 m_Sample = 0;                /* bytes: 1 NV12, 2 P010 */
     UINT32 m_Stride = 0;
@@ -788,12 +843,14 @@ static bool ClassKey(wchar_t (&Path)[80])
 STDAPI DllUnregisterServer()
 {
     wchar_t Path[80];
+    const HRESULT UnregHr = MFTUnregister(CLSID_AuroraProResDecoder);
 
-    MFTUnregister(CLSID_AuroraProResDecoder);
     if (!ClassKey(Path))
-        return E_FAIL;
+        return FAILED(UnregHr) ? UnregHr : E_FAIL;
     const LSTATUS Status = RegDeleteTreeW(HKEY_LOCAL_MACHINE, Path);
-    return Status == ERROR_FILE_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(Status);
+    const HRESULT KeyHr = Status == ERROR_FILE_NOT_FOUND ? S_OK : HRESULT_FROM_WIN32(Status);
+
+    return FAILED(UnregHr) ? UnregHr : KeyHr;
 }
 
 STDAPI DllRegisterServer()

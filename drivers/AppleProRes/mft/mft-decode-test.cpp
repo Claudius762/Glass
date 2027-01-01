@@ -7,6 +7,7 @@
  */
 
 #include <windows.h>
+#include <io.h>
 #include <initguid.h>
 #include <mfapi.h>
 #include <mferror.h>
