@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "desk-view.h"
 #include "face-find.h"
 #include "framing.h"
 #include "noise-filter.h"
@@ -19,6 +20,7 @@ struct camera_effects {
 	size_t bytes; /* of a tightly packed picture */
 	uint8_t *copy, *clean;
 	struct noise_filter *noise;
+	struct desk_view *desk;
 	bool cleaning;
 
 	struct framer framer;
@@ -59,6 +61,7 @@ void camera_effects_destroy(struct camera_effects *e)
 	if (!e)
 		return;
 	noise_filter_destroy(e->noise);
+	desk_view_destroy(e->desk);
 	face_find_destroy(e->faces);
 	scaler_free(&e->scaler);
 	free(e->copy);
@@ -191,11 +194,11 @@ bool camera_effects_run(struct camera_effects *e, uint8_t *y, uint32_t stride_y,
 	const bool tight = stride_y == w && stride_uv == w && uv == y + luma;
 	struct window win = { 0, 0, w, h };
 	const uint8_t *now; /* the picture so far, tightly packed */
-	bool ok = true, crop, clean = set->clean;
+	bool ok = true, crop, clean = set->clean, desk = set->desk_view;
 
 	advance(e, time_ns);
 
-	if (set->view == CAMERA_VIEW_FOLLOW) {
+	if (!desk && set->view == CAMERA_VIEW_FOLLOW) {
 		if (!prepare_framing(e)) {
 			ok = false;
 		} else if (!e->following) {
@@ -217,18 +220,25 @@ bool camera_effects_run(struct camera_effects *e, uint8_t *y, uint32_t stride_y,
 		win = (struct window) { 0, 0, w, h };
 	}
 
+	if (desk && !e->desk) {
+		e->desk = desk_view_create(w, h);
+		if (!e->desk) {
+			desk = ok = false;
+		}
+	}
+
 	if (clean && !e->noise)
 		e->noise = noise_filter_create((int)w, (int)h);
-	if (clean && crop && !e->clean)
+	if (clean && (crop || desk) && !e->clean)
 		e->clean = malloc(e->bytes);
-	if (clean && (!e->noise || (crop && !e->clean)))
+	if (clean && (!e->noise || ((crop || desk) && !e->clean)))
 		clean = ok = false;
 	/* A picture the filter did not see breaks its memory. */
 	if (clean && !e->cleaning)
 		noise_filter_reset(e->noise);
 	e->cleaning = clean;
 
-	if (clean || crop)
+	if (clean || crop || desk)
 		copy_planes(e->copy, w, e->copy + luma, w, y, stride_y, uv, stride_uv, w, h);
 	now = e->copy;
 	if (clean) {
@@ -239,7 +249,7 @@ bool camera_effects_run(struct camera_effects *e, uint8_t *y, uint32_t stride_y,
 			y, uv, (int)w, (int)h, (int)stride_y, (int)stride_uv,
 		};
 
-		if (crop) {
+		if (crop || desk) {
 			out.y = e->clean;
 			out.uv = e->clean + luma;
 			out.stride_y = out.stride_uv = (int)w;
@@ -248,6 +258,25 @@ bool camera_effects_run(struct camera_effects *e, uint8_t *y, uint32_t stride_y,
 		if (!noise_filter_run(e->noise, &in, &out, 1.0f)) {
 			now = e->copy;
 			ok = false;
+		}
+	}
+
+	if (desk) {
+		if (!crop) {
+			desk_view_run(e->desk, now, w, now + luma, w, y, stride_y, uv, stride_uv);
+		} else {
+			uint8_t *to = now == e->copy ? e->clean : e->copy;
+
+			if (!to)
+				to = e->clean = malloc(e->bytes);
+			if (to) {
+				desk_view_run(e->desk, now, w, now + luma, w, to, w, to + luma, w);
+				now = to;
+			} else {
+				desk_view_run(e->desk, now, w, now + luma, w, y, stride_y, uv, stride_uv);
+				crop = ok = false;
+				win = (struct window) { 0, 0, w, h };
+			}
 		}
 	}
 

@@ -24,7 +24,8 @@ struct camera_window {
 };
 
 struct camera_settings {
-	bool clean; /* noise filter */
+	bool clean;     /* noise filter */
+	bool desk_view; /* ultra-wide lens dewarp + top-down desk homography */
 	enum camera_view view;
 	struct camera_window window;
 };

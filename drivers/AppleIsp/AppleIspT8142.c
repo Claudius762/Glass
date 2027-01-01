@@ -44,7 +44,7 @@ static VOID AppleIspT8142Teardown(_Inout_ PNTASI_ISP_DEVICE Device);
 #define NTASI_ISP_T8142_SENSOR_IMX958     0x958u
 #define NTASI_ISP_T8142_CONFIG_INDEX      8u
 #define NTASI_ISP_T8142_MLVNR_CONFIG_INDEX 7u
-#define NTASI_ISP_T8142_DESK_CONFIG_INDEX 6u
+#define NTASI_ISP_T8142_DESK_CONFIG_INDEX NTASI_ISP_T8142_MLVNR_CONFIG_INDEX
 #define NTASI_ISP_T8142_FAST_CONFIG_INDEX 7u
 #define NTASI_ISP_T8142_FAST_MAX_RATE     0x3c08u /* 60.03 fps, in 1/256 */
 #define NTASI_ISP_T8142_BASE_INPUT_W      1520u
@@ -1257,18 +1257,26 @@ static NTSTATUS AppleIspT8142ConfigureCapture(_Inout_ PNTASI_ISP_DEVICE Device,
     blk = Device->CommandBlock;
     spc = (size_t)Device->Layout.cmd_space;
 
-    /* Select IMX958 config 8 (1520x1440) or config 7 (MLVNR 3040x2880) crop. */
+    /* Select IMX958 config 8 (1520x1440) or config 7 (MLVNR / Desk View 3040x2880) crop. */
     ULONG cropX, cropY, cropW, cropH;
     ULONG cfgIndex = NTASI_ISP_T8142_CONFIG_INDEX;
-    BOOLEAN useMlvnr = !Device->DeskView && !Device->FastRate &&
-                       AppleIspAneMlvnrUsable(Device);
+    BOOLEAN useMlvnr = !Device->FastRate && AppleIspAneMlvnrUsable(Device);
     if (Device->DeskView) {
-        /* The lower 4:3 window of config 6 (3040x2880, two exposures). */
+        /*
+         * Full active IMX958 frame on config 7 (3040x2880, MLVNR-capable).
+         * H17 BES[1] clamps asymmetric vertical crops to symmetric height
+         * (2880 - 2*cropY), so cropping at y=960 silently dropped the bottom
+         * third of the sensor where the desk sits.  Delivering (0, 0, 3040,
+         * 2880) preserves the full downward arc for AuroraCameraMft's Desk
+         * View lens dewarp and overhead homography.
+         */
         if (Device->Telemetry.SensorVersion != NTASI_ISP_T8142_SENSOR_IMX958 ||
             Device->Telemetry.PresetCount <= NTASI_ISP_T8142_DESK_CONFIG_INDEX)
             return STATUS_NOT_SUPPORTED;
         cfgIndex = NTASI_ISP_T8142_DESK_CONFIG_INDEX;
-        cropX = 240u; cropY = 960u; cropW = 2560u; cropH = 1920u;
+        cropX = 0u; cropY = 0u; cropW = 3040u; cropH = 2880u;
+        if (Device->Direct.MlvnrInputW != 3040u || Device->Direct.MlvnrInputH != 2880u)
+            useMlvnr = FALSE;
     } else if (Device->FastRate) {
         /* Config 7 (3040x2880) once per frame instead of twice, for 60 fps. */
         if (Device->Telemetry.SensorVersion != NTASI_ISP_T8142_SENSOR_IMX958 ||
@@ -1297,7 +1305,7 @@ static NTSTATUS AppleIspT8142ConfigureCapture(_Inout_ PNTASI_ISP_DEVICE Device,
             cropX = fx; cropY = fy; cropW = fw; cropH = fh;
         }
     }
-    if (useMlvnr) {
+    if (useMlvnr && !Device->DeskView) {
         uint32_t mlX = 0u, mlY = 0u, mlW = 0u, mlH = 0u;
         if (ntasi_isp_mlvnr_scale_crop(NTASI_ISP_T8142_BASE_INPUT_W,
                                        NTASI_ISP_T8142_BASE_INPUT_H,
@@ -1377,8 +1385,7 @@ static NTSTATUS AppleIspT8142ConfigureCapture(_Inout_ PNTASI_ISP_DEVICE Device,
     if (!NT_SUCCESS(st))
         return st;
 
-    /* 6. CAMERA_CONFIG_SELECT (config 7 with MLVNR or 60 fps, 8 without, 6 for
-     * Desk View) */
+    /* 6. CAMERA_CONFIG_SELECT (config 7 with MLVNR, 60 fps or Desk View, 8 without) */
     RtlZeroMemory(blk, 0x10u);
     AppleIspPut64(blk + 0x00u, ntasi_isp_cisp_opcode(NTASI_ISP_CMD_CH_CAMERA_CONFIG_SELECT));
     AppleIspPut32(blk + 0x08u, 0u);

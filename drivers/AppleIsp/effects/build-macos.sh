@@ -18,7 +18,7 @@ command -v "$cc" >/dev/null || { print -u2 "missing compiler: $cc"; exit 2; }
 mkdir -p "$out/effects"
 
 objects=()
-for part in face-find noise-filter framing camera-effects; do
+for part in face-find noise-filter framing desk-view camera-effects; do
     "$cc" -O2 -std=c11 -Wall -Wextra -Werror -c "$effects/$part.c" -o "$out/effects/$part.o"
     objects+=("$out/effects/$part.o")
 done

@@ -29,7 +29,7 @@ Signature = "$WINDOWS NT$"
 Class = Camera
 ClassGuid = {ca3e7ab9-b4c3-4ae6-8251-579ef933890f}
 Provider = %ProviderName%
-DriverVer = 12/28/2026,0.3.40.0
+DriverVer = 01/01/2027,0.3.41.0
 CatalogFile = AppleIsp.cat
 PnpLockdown = 1
 
@@ -74,10 +74,15 @@ AddComServer = AuroraCameraMft,, AuroraCameraMft.ComServer ;effects
 ServerType = 1 ;effects
 ServerBinary = %13%\AuroraCameraMft.dll ;effects
 AddComClass = %AuroraCameraMft.CLSID%,, AuroraCameraMft.ComClass ;effects
+AddComClass = %AuroraDeskViewMft.CLSID%,, AuroraDeskViewMft.ComClass ;effects
 
 [AuroraCameraMft.ComClass] ;effects
 ThreadingModel = Both ;effects
 Description = %AuroraCameraMft.Desc% ;effects
+
+[AuroraDeskViewMft.ComClass] ;effects
+ThreadingModel = Both ;effects
+Description = %AuroraDeskViewMft.Desc% ;effects
 
 ; KSCATEGORY_VIDEO_CAMERA is what the Windows frame server enumerates and is
 ; how the Camera app, Teams and anything else on Media Foundation find the
@@ -110,10 +115,15 @@ HKR,, CameraDeviceMftClsid ;plain
 
 [AppleIsp.DeskView.Interface]
 AddReg = AppleIsp.DeskView.Interface.AddReg
+DelReg = AppleIsp.DeskView.Interface.DelReg ;plain
 
 [AppleIsp.DeskView.Interface.AddReg]
 HKR,, FriendlyName, , %AppleIsp.DeskViewDesc%
 HKR,, CLSID, , %ProxyVCap.CLSID%
+HKR,, CameraDeviceMftClsid, , %AuroraDeskViewMft.CLSID% ;effects
+
+[AppleIsp.DeskView.Interface.DelReg] ;plain
+HKR,, CameraDeviceMftClsid ;plain
 
 [AppleIsp_Install.NT.Services]
 AddService = AppleIsp, %SPSVCINST_ASSOCSERVICE%, AppleIsp_Service
@@ -142,3 +152,5 @@ AppleIsp.PinDesc = "Apple FaceTime Camera"
 AppleIsp.DeskViewDesc = "Apple Desk View Camera"
 AuroraCameraMft.CLSID = "{F999BBEE-2FF7-4A10-B82A-5D106EC6523A}" ;effects
 AuroraCameraMft.Desc = "Aurora Silicon camera effects" ;effects
+AuroraDeskViewMft.CLSID = "{4A7F2E18-9C63-4B5D-A81E-3C9B2F4D7E10}" ;effects
+AuroraDeskViewMft.Desc = "Aurora Silicon Desk View" ;effects
