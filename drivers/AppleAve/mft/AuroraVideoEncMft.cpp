@@ -242,7 +242,7 @@ public:
         IMFMediaEventQueue *q = nullptr;
         {
             CritLock lk(m_cs);
-            if (!m_eventQueue)
+            if (m_shutdown || !m_eventQueue)
                 return MF_E_SHUTDOWN;
             q = m_eventQueue;
             q->AddRef();
@@ -255,7 +255,7 @@ public:
     STDMETHODIMP BeginGetEvent(IMFAsyncCallback *pCallback, IUnknown *punkState) override
     {
         CritLock lk(m_cs);
-        if (!m_eventQueue)
+        if (m_shutdown || !m_eventQueue)
             return MF_E_SHUTDOWN;
         return m_eventQueue->BeginGetEvent(pCallback, punkState);
     }
@@ -263,7 +263,7 @@ public:
     STDMETHODIMP EndGetEvent(IMFAsyncResult *pResult, IMFMediaEvent **ppEvent) override
     {
         CritLock lk(m_cs);
-        if (!m_eventQueue)
+        if (m_shutdown || !m_eventQueue)
             return MF_E_SHUTDOWN;
         return m_eventQueue->EndGetEvent(pResult, ppEvent);
     }
@@ -272,7 +272,7 @@ public:
                             HRESULT hrStatus, const PROPVARIANT *pvValue) override
     {
         CritLock lk(m_cs);
-        if (!m_eventQueue)
+        if (m_shutdown || !m_eventQueue)
             return MF_E_SHUTDOWN;
         return m_eventQueue->QueueEventParamVar(met, guidExtendedType, hrStatus, pvValue);
     }
@@ -772,6 +772,16 @@ public:
         if (!m_needInputPending || !m_outQueue.empty())
             return MF_E_NOTACCEPTING;
 
+        /*
+         * Without APPLE_AVE_CAP_FORCE_KEY only firmware frame 0 is guaranteed
+         * to emit an IDR with SPS/PPS, so reopen the AVE handle before encoding
+         * a mid-stream forced keyframe (from Flush or AVEncVideoForceKeyFrame).
+         */
+        if (m_forceKey && m_sessionFrames > 0u && !(m_caps & APPLE_AVE_CAP_FORCE_KEY)) {
+            CloseAveHandleOnlyLocked();
+            m_reopen = true;
+        }
+
         HRESULT hr = EnsureSessionLocked();
         if (FAILED(hr))
             return hr;
@@ -791,9 +801,9 @@ public:
         AVE_ENCODE_FRAME_IN ein{};
         ein.Bitrate = m_pendingBitrate;
         m_pendingBitrate = 0u;
-        ein.Flags = (m_forceKey || m_userFrames == 0u) ? APPLE_AVE_ENC_FORCE_KEY : 0u;
+        ein.Flags = (m_forceKey || m_sessionFrames == 0u) ? APPLE_AVE_ENC_FORCE_KEY : 0u;
         m_forceKey = false;
-        ein.Pts = hasTime ? static_cast<uint64_t>(sampleTime) : m_userFrames;
+        ein.Pts = hasTime ? static_cast<uint64_t>(sampleTime) : m_streamFrames;
         ein.TimeoutMs = 5000u;
 
         AVE_ENCODE_FRAME_OUT eout{};
@@ -853,7 +863,8 @@ public:
             }
         }
 
-        m_userFrames++;
+        m_sessionFrames++;
+        m_streamFrames++;
         m_needInputPending = false;
         m_outQueue.push_back(outSample);
         QueueSimpleEventLocked(METransformHaveOutput);
@@ -1006,13 +1017,22 @@ public:
         };
 
         CritLock lk(m_cs);
+        if (m_shutdown)
+            return MF_E_SHUTDOWN;
         if (IsEqualGUID(*Api, AURORA_CODECAPI_AVEncCommonMeanBitRate)) {
             uint32_t br = getU32();
             if (br > 0u) {
+                bool changed = (br != m_bitrate);
                 m_bitrate = br;
                 m_bitrateSetViaApi = true;
-                if (m_sessOpen)
-                    m_pendingBitrate = br;
+                if (m_sessOpen) {
+                    if (m_sessionFrames == 0u) {
+                        if (changed)
+                            SessionSettingChangedLocked();
+                    } else {
+                        m_pendingBitrate = br;
+                    }
+                }
             }
             return S_OK;
         }
@@ -1038,8 +1058,10 @@ public:
         if (IsEqualGUID(*Api, AURORA_CODECAPI_AVEncCommonQuality)) {
             uint32_t q = getU32();
             q = (q <= 100u) ? q : 100u;
+            uint32_t prevFixedQp = m_fixedQp;
+            m_fixedQp = 0u;
             m_qualitySet = true;
-            if (q != m_quality) {
+            if (q != m_quality || prevFixedQp != 0u) {
                 m_quality = q;
                 SessionSettingChangedLocked();
             }
@@ -1050,10 +1072,13 @@ public:
             uint32_t qp = getU32() & 0xffffu;
             if (qp == 0u || qp > 51u)
                 return E_INVALIDARG;
+            if (m_streamFrames != 0u) {
+                if (m_rcMode == APPLE_AVE_RC_CQ)
+                    return (qp == m_fixedQp) ? S_OK : MF_E_INVALIDREQUEST; /* one QP for the whole session */
+                return S_OK;
+            }
             if (qp == m_fixedQp)
                 return S_OK;
-            if (m_rcMode == APPLE_AVE_RC_CQ && m_userFrames != 0u)
-                return MF_E_INVALIDREQUEST; /* one QP for the whole session */
             m_fixedQp = qp;
             SessionSettingChangedLocked();
             return S_OK;
@@ -1130,7 +1155,7 @@ private:
      */
     void SessionSettingChangedLocked()
     {
-        if (m_sessOpen && m_userFrames == 0u)
+        if (m_sessOpen && m_sessionFrames == 0u)
             m_reopen = true;
     }
 
@@ -1161,7 +1186,8 @@ private:
             m_hDev = INVALID_HANDLE_VALUE;
         }
         memset(&m_sessOut, 0, sizeof(m_sessOut));
-        m_userFrames = 0;
+        m_sessionFrames = 0;
+        m_pendingBitrate = 0u;
         m_reopen = false;
     }
 
@@ -1170,6 +1196,7 @@ private:
         CloseAveHandleOnlyLocked();
         AgxwWddmVideoClose(&m_wddm);
         m_wddmTried = false;
+        m_streamFrames = 0;
         m_seqHdr.clear();
     }
 
@@ -1233,7 +1260,8 @@ private:
         }
 
         m_sessOpen = true;
-        m_userFrames = 0;
+        m_reopen = false;
+        m_sessionFrames = 0;
         m_forceKey = true;
         return S_OK;
     }
@@ -1312,6 +1340,12 @@ private:
 
         if (SUCCEEDED(buf->QueryInterface(IID_IMF2DBuffer, reinterpret_cast<void **>(&buf2d)))) {
             if (SUCCEEDED(buf2d->Lock2D(&src, &srcPitch))) {
+                if (!src || srcPitch < static_cast<LONG>(m_width)) {
+                    buf2d->Unlock2D();
+                    buf2d->Release();
+                    buf->Release();
+                    return MF_E_BUFFERTOOSMALL;
+                }
                 locked2d = true;
             } else {
                 buf2d->Release();
@@ -1430,7 +1464,8 @@ private:
     bool m_draining = false;
     bool m_eos = false;
     bool m_shutdown = false;
-    uint64_t m_userFrames = 0;
+    uint64_t m_sessionFrames = 0;
+    uint64_t m_streamFrames = 0;
 
     std::vector<uint8_t> m_seqHdr;
     std::deque<IMFSample *> m_outQueue;
