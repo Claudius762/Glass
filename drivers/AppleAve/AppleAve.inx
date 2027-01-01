@@ -34,31 +34,15 @@ AddReg = AppleAve_Mft_AddReg
 AppleAve.sys
 AuroraVideoEncMft.dll
 
-; Declarative COM class registration for AuroraVideoEncMft.dll so PnP tracks
-; and automatically removes both CLSIDs when the driver package is uninstalled.
-[AppleAve_Install.NT.COM]
-AddComServer = AuroraVideoEncMft,, AuroraVideoEncMft.ComServer
-
-[AuroraVideoEncMft.ComServer]
-ServerType = 1
-ServerBinary = %13%\AuroraVideoEncMft.dll
-AddComClass = {A5E81420-4832-4634-8001-4155524F5241},, AuroraVideoEncMft.H264.ComClass
-AddComClass = {A5E81420-4845-5643-8002-4155524F5241},, AuroraVideoEncMft.Hevc.ComClass
-
-[AuroraVideoEncMft.H264.ComClass]
-ThreadingModel = Both
-Description = %AppleAve.H264Name%
-
-[AuroraVideoEncMft.Hevc.ComClass]
-ThreadingModel = Both
-Description = %AppleAve.HevcName%
-
 ; The encoder plug-in for programs (Media Foundation), registered from the driver store. The same entries as DllRegisterServer writes in
-; mft/AuroraVideoEncMft.cpp (with COM CLSIDs declared in [AppleAve_Install.NT.COM] above); tests/test_ave_mft_inf.py compares the two.
-; Attributes is the attribute store as MFTRegister saves it: the hardware URL, the vendor and "asynchronous".
+; mft/AuroraVideoEncMft.cpp; tests/test_ave_mft_inf.py compares the two. Attributes is the attribute store as MFTRegister saves it:
+; the hardware URL, the vendor and "asynchronous". They stay when the driver is removed: programs then find no file and use their software encoder.
 [AppleAve_Mft_AddReg]
 HKLM,"SOFTWARE\Microsoft\Windows Media Foundation\HardwareMFT","EnableEncoders",0x00010001,1
 
+HKLM,"SOFTWARE\Classes\CLSID\{A5E81420-4832-4634-8001-4155524F5241}",,,"%AppleAve.H264Name%"
+HKLM,"SOFTWARE\Classes\CLSID\{A5E81420-4832-4634-8001-4155524F5241}\InprocServer32",,,"%13%\AuroraVideoEncMft.dll"
+HKLM,"SOFTWARE\Classes\CLSID\{A5E81420-4832-4634-8001-4155524F5241}\InprocServer32","ThreadingModel",,"Both"
 HKLM,"%MftKey%\a5e81420-4832-4634-8001-4155524f5241",,,"%AppleAve.H264Name%"
 HKLM,"%MftKey%\a5e81420-4832-4634-8001-4155524f5241","MFTFlags",0x00010001,4
 HKLM,"%MftKey%\a5e81420-4832-4634-8001-4155524f5241","InputTypes",0x00000001,\
@@ -83,6 +67,9 @@ HKLM,"%MftKey%\a5e81420-4832-4634-8001-4155524f5241","Attributes",0x00000001,\
     35,00,34,00,31,00,00,00
 HKLM,"%MftKey%\Categories\%MftVideoEncoder%\a5e81420-4832-4634-8001-4155524f5241",,0x00000010
 
+HKLM,"SOFTWARE\Classes\CLSID\{A5E81420-4845-5643-8002-4155524F5241}",,,"%AppleAve.HevcName%"
+HKLM,"SOFTWARE\Classes\CLSID\{A5E81420-4845-5643-8002-4155524F5241}\InprocServer32",,,"%13%\AuroraVideoEncMft.dll"
+HKLM,"SOFTWARE\Classes\CLSID\{A5E81420-4845-5643-8002-4155524F5241}\InprocServer32","ThreadingModel",,"Both"
 HKLM,"%MftKey%\a5e81420-4845-5643-8002-4155524f5241",,,"%AppleAve.HevcName%"
 HKLM,"%MftKey%\a5e81420-4845-5643-8002-4155524f5241","MFTFlags",0x00010001,4
 HKLM,"%MftKey%\a5e81420-4845-5643-8002-4155524f5241","InputTypes",0x00000001,\

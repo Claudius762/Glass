@@ -105,108 +105,7 @@ def _catalog_tool():
     return module
 
 
-def _parse_kv_lines(lines: list[str]) -> list[tuple[str, str]]:
-    pairs: list[tuple[str, str]] = []
-    for line in lines:
-        assert "=" in line, f"expected key = value directive: {line}"
-        k, v = line.split("=", 1)
-        pairs.append((k.strip().lower(), v.strip()))
-    return pairs
-
-
-def _parse_com_section(
-    sections: dict[str, list[str]],
-    strings: dict[str, str],
-    tool,
-) -> tuple[Registry, list[dict[str, str]]]:
-    assert "appleave_install.nt.com" in sections, "missing declarative [AppleAve_Install.NT.COM] section"
-    com_entries: Registry = {}
-    classes: list[dict[str, str]] = []
-
-    com_directives = _parse_kv_lines(sections["appleave_install.nt.com"])
-    assert com_directives, "[AppleAve_Install.NT.COM] has no directives"
-    for key, rhs in com_directives:
-        assert key == "addcomserver", f"unexpected directive in [AppleAve_Install.NT.COM]: {key} = {rhs}"
-        fields = [
-            tool._unquote_inf_value(tool._expand_inf_strings(x, strings))
-            for x in tool._split_csv_respecting_quotes(rhs)
-        ]
-        assert len(fields) == 3, f"AddComServer requires server-name, [flags], server-section: {rhs}"
-        server_name, flags, server_section = fields
-        assert server_name, f"AddComServer missing server name: {rhs}"
-        assert flags in ("", "0", "0x0"), f"unexpected AddComServer flags {flags!r}: {rhs}"
-        sec_key = server_section.lower()
-        assert sec_key in sections, f"missing COM server section [{server_section}]"
-
-        server_type: int | None = None
-        server_binary: str | None = None
-        class_specs: list[str] = []
-        for skey, srhs in _parse_kv_lines(sections[sec_key]):
-            if skey == "servertype":
-                server_type = int(tool._unquote_inf_value(tool._expand_inf_strings(srhs, strings)), 0)
-            elif skey == "serverbinary":
-                server_binary = tool._unquote_inf_value(tool._expand_inf_strings(srhs, strings))
-            elif skey == "addcomclass":
-                class_specs.append(srhs)
-            else:
-                raise AssertionError(f"unexpected directive in [{server_section}]: {skey} = {srhs}")
-
-        assert server_type == 1, f"[{server_section}] ServerType must be 1 (in-proc), got {server_type!r}"
-        assert server_binary, f"[{server_section}] missing ServerBinary"
-        assert class_specs, f"[{server_section}] must declare at least one AddComClass"
-
-        for crhs in class_specs:
-            cfields = [
-                tool._unquote_inf_value(tool._expand_inf_strings(x, strings))
-                for x in tool._split_csv_respecting_quotes(crhs)
-            ]
-            assert len(cfields) == 3, f"AddComClass requires {{clsid}}, [flags], class-section: {crhs}"
-            clsid_raw, cflags, class_section = cfields
-            assert re.fullmatch(
-                r"\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}",
-                clsid_raw,
-            ), f"invalid braced CLSID in AddComClass: {clsid_raw!r}"
-            assert cflags in ("", "0", "0x0"), f"unexpected AddComClass flags {cflags!r}: {crhs}"
-            csec_key = class_section.lower()
-            assert csec_key in sections, f"missing COM class section [{class_section}]"
-
-            threading: str | None = None
-            description: str | None = None
-            for ckey, cval in _parse_kv_lines(sections[csec_key]):
-                expanded = tool._unquote_inf_value(tool._expand_inf_strings(cval, strings))
-                if ckey == "threadingmodel":
-                    threading = expanded
-                elif ckey == "description":
-                    description = expanded
-                else:
-                    raise AssertionError(f"unexpected directive in [{class_section}]: {ckey} = {cval}")
-
-            assert threading in {"Apartment", "Both", "Free", "Neutral"}, (
-                f"[{class_section}] invalid ThreadingModel: {threading!r}"
-            )
-            assert description, f"[{class_section}] missing Description"
-
-            cls = str(uuid.UUID(clsid_raw[1:-1]))
-            com = rf"software\classes\clsid\{{{cls}}}"
-            for reg_key, entry in (
-                ((com, ""), ("sz", description)),
-                ((com + r"\inprocserver32", ""), ("sz", server_binary)),
-                ((com + r"\inprocserver32", "threadingmodel"), ("sz", threading)),
-            ):
-                assert reg_key not in com_entries, f"duplicate COM registration in INF: {reg_key}"
-                com_entries[reg_key] = entry
-            classes.append({
-                "server": server_name,
-                "clsid": cls,
-                "binary": server_binary,
-                "threading": threading,
-                "description": description,
-            })
-
-    return com_entries, classes
-
-
-def registry_from_inf(path: Path) -> tuple[Registry, dict[str, list[str]], list[dict[str, str]]]:
+def registry_from_inf(path: Path) -> tuple[Registry, dict[str, list[str]]]:
     tool = _catalog_tool()
     sections: dict[str, list[str]] = {}
     current: list[str] = []
@@ -223,9 +122,6 @@ def registry_from_inf(path: Path) -> tuple[Registry, dict[str, list[str]], list[
             f = [tool._unquote_inf_value(tool._expand_inf_strings(x, strings)) for x in tool._split_csv_respecting_quotes(line)]
             assert f[0] == "HKLM", line
             key, value, flags = f[1].lower(), (f[2] if len(f) > 2 else "").lower(), int(f[3], 0) if len(f) > 3 and f[3] else 0
-            assert not key.startswith(r"software\classes\clsid"), (
-                f"COM CLSID must be declared in [AppleAve_Install.NT.COM], not raw AddReg: {line}"
-            )
             data = f[4:]
             if flags == 0x10:
                 entry = ("key", None)
@@ -241,31 +137,18 @@ def registry_from_inf(path: Path) -> tuple[Registry, dict[str, list[str]], list[
                 raise AssertionError(f"unexpected AddReg flags {flags:#x}: {line}")
             assert (key, value) not in got, f"twice in the INF: {line}"
             got[(key, value)] = entry
-
-    com_entries, com_classes = _parse_com_section(sections, strings, tool)
-    for reg_key, entry in com_entries.items():
-        assert reg_key not in got, f"COM key duplicated in AddReg and [AppleAve_Install.NT.COM]: {reg_key}"
-        got[reg_key] = entry
-    return got, sections, com_classes
+    return got, sections
 
 
 class AveMftInfTests(unittest.TestCase):
     maxDiff = None
 
     def test_inf_writes_what_the_plugin_registers(self) -> None:
-        got, _, _ = registry_from_inf(INX)
+        got, _ = registry_from_inf(INX)
         self.assertEqual(got, registry_from_source(CPP.read_text(encoding="utf-8")))
 
-    def test_com_classes_use_declarative_nt_com_section(self) -> None:
-        _, sections, com_classes = registry_from_inf(INX)
-        self.assertEqual(len(com_classes), 2)
-        self.assertEqual({c["binary"] for c in com_classes}, {DLL})
-        self.assertEqual({c["threading"] for c in com_classes}, {"Both"})
-        for line in sections["appleave_mft_addreg"]:
-            self.assertNotIn(r"software\classes\clsid", line.lower())
-
     def test_the_file_is_installed_where_the_entries_point(self) -> None:
-        _, sections, _ = registry_from_inf(INX)
+        _, sections = registry_from_inf(INX)
         self.assertIn("CopyFiles = DriverCopyFiles", sections["appleave_install.nt"])
         self.assertIn("AuroraVideoEncMft.dll", sections["drivercopyfiles"])
         self.assertIn("AuroraVideoEncMft.dll = 1,,", sections["sourcedisksfiles"])
