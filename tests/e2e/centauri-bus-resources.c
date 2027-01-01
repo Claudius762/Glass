@@ -34,11 +34,12 @@ typedef struct {
     void *StandbyContext;
 } STUB_PROVIDER;
 typedef struct {
-    int ResourcesHeld, Closing;
-    void *Mapped[5], *Lock, *Firmware;
+    int ResourcesHeld;
+    volatile long Closing;
+    void *Children[2], *Mapped[5], *Lock, *Firmware;
     UINT64 WindowBases[6];
     ULONG FirmwareLength, ChipId, BoardId;
-    int InitialDrain, ColdAdmitted, Suspended, StandbyClamped;
+    int InitialDrain, ColdAdmitted, Suspended, WarmSuspended, StandbyClamped;
     ULONG ResetStep, ResetStatus, RomRead, RomStage;
     volatile long RecoveryRequested, ResumeRequested;
     struct cen_pcie Pcie;
@@ -74,6 +75,9 @@ static void event(const char *name) {
 static ULONG BusDetectAdtChipId(void) { return fake_adt_chip_id; }
 static void BusMark(BUS_CONTEXT *b, ULONG step, NTSTATUS status) {
     (void)b; (void)step; (void)status;
+}
+static inline long InterlockedCompareExchange(volatile long *target, long value, long comparand) {
+    long old = *target; if (old == comparand) *target = value; return old;
 }
 static long InterlockedExchange(volatile long *target, long value) {
     long old = *target; *target = value; return old;
@@ -190,6 +194,7 @@ static void reject(const char *name) { run(name, STATUS_DEVICE_CONFIGURATION_ERR
 static void admit(const char *name) { run(name, STATUS_OBJECT_NAME_NOT_FOUND, 1); }
 
 int main(void) {
+    (void)InterlockedCompareExchange;
     char name[96];
     fresh(); admit("six-exact-memory-ranges");
     fresh(); bus.ResourcesHeld = 1; run("owner-already-held", STATUS_INVALID_DEVICE_STATE, 0);

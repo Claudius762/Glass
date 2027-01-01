@@ -3047,7 +3047,12 @@ AppleSmcGpioEvtInternalControl(WDFDEVICE Device, PIRP Irp)
 
     AppleSmcGpioLock();
     ctx = AppleSmcGpioDiagContext;
-    if (!ctx || ctx->Device != Device || ctx->ControllerStopped || !AppleSmcHwIsUp(&ctx->Hw)) {
+    if (ctx && ctx->ControllerStopped) {
+        WdfWaitLockRelease(AppleSmcGpioHwLock);
+        status = STATUS_DEVICE_NOT_READY;
+        goto complete;
+    }
+    if (!ctx || ctx->Device != Device || !AppleSmcHwIsUp(&ctx->Hw)) {
         status = STATUS_DEVICE_NOT_READY;
     } else if (!ctx->N1ResetValid) {
         status = STATUS_NOT_SUPPORTED;
