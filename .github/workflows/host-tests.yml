@@ -92,6 +92,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # On pull_request the first checkout is the PR merge commit (also for
+      # pull requests from forks). m1n1 and Mu are public, so the read-only
+      # token of a fork PR can clone them read-only without extra secrets.
       - name: Check out Glass
         uses: actions/checkout@v4
         with:
